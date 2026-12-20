@@ -67,7 +67,11 @@ vi.mock("@/lib/mcp/auth", async (importOriginal) => ({
   validateBearerToken: vi.fn(),
 }));
 vi.mock("@/lib/ai/dispatcher/rate-limit", () => ({ checkRateLimit: vi.fn() }));
-vi.mock("@/lib/ai/embeddings/chave", () => ({ temChaveDeEmbedding: vi.fn() }));
+// Parcial: a busca deste fork também consulta `ehBuscaPorTexto`/`limiarDoModelo` (funções puras).
+vi.mock("@/lib/ai/embeddings/chave", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  temChaveDeEmbedding: vi.fn(),
+}));
 vi.mock("@/lib/ai/embed", () => ({
   embedText: vi.fn(),
   SemChaveDeEmbeddingError: class SemChaveDeEmbeddingError extends Error {},

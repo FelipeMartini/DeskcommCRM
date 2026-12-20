@@ -23,8 +23,11 @@
  *   - POST promises/[id]/cancel      manager
  *   - GET  queue                     viewer
  *
- * Ficam de fora (não há porta, não há teste de token): publish, rollback,
+ * Ficam de fora (não há porta, não há teste de token): rollback,
  * resume, skip, POST enrollments (inscrever contato agenda envio — D6).
+ *
+ * `publish` é a exceção deste fork: a integração que monta o fluxo também o publica (config:write e
+ * papel admin), com o aceita e recusa em `pacote-do-agente-por-token-aceita-e-recusa.test.ts`.
  *
  * O teste usa receita A (`requireRole` → `resolveAuthDual`), como `ai-agents.test.ts`.
  */
@@ -1004,7 +1007,6 @@ describe("ai/followup-flows e ai/followups — PUBLIC_PATHS (borda do proxy)", (
     "/api/v1/ai/followup-flows/abc/disable",
     "/api/v1/ai/followup-flows/abc/duplicate",
     "/api/v1/ai/followup-flows/abc/export",
-    `/api/v1/ai/followup-flows/${A.pointer}/publish`,
     `/api/v1/ai/followup-flows/${A.pointer}/rollback`,
     // `from-model` NÃO entra aqui: é porta pública de propósito (ver o último caso).
     "/api/v1/ai/followup-flows/xpto",
@@ -1013,6 +1015,12 @@ describe("ai/followup-flows e ai/followups — PUBLIC_PATHS (borda do proxy)", (
     "/api/v1/ai/followups/enrollments/xpto",
   ])("não dá carona ao vizinho %s", (caminho) => {
     expect(isPublicPath(caminho)).toBe(false);
+  });
+
+  it("publish tem porta neste fork, só com o id em forma de UUID", () => {
+    expect(isPublicPath(`/api/v1/ai/followup-flows/${A.pointer}/publish`)).toBe(true);
+    expect(isPublicPath("/api/v1/ai/followup-flows/abc/publish")).toBe(false);
+    expect(isPublicPath(`/api/v1/ai/followup-flows/${A.pointer}/publish/x`)).toBe(false);
   });
 
   it("as portas que já existiam seguem como estavam", () => {

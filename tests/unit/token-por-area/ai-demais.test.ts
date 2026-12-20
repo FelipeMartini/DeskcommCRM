@@ -77,6 +77,13 @@ vi.mock("@/lib/webhooks/secrets", async (importOriginal) => ({
   encryptWebhookSecret: vi.fn(),
   decryptWebhookSecret: vi.fn(),
 }));
+// A configuração da instalação (`platform_config`) não tem organização: `turn-traces` deste fork lê dela
+// o prazo de retenção que o painel grava. O dublê tira essa leitura da matriz; a cobrança de que nenhuma
+// cadeia toca outra organização segue igual para todo o resto.
+vi.mock("@/lib/instalacao/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/instalacao/config")>()),
+  valorDaInstalacao: vi.fn(async () => ({ valor: null, fonte: "ausente" as const })),
+}));
 // A geocodificação é rede externa. O teste afirma COM QUAL chave e para QUAL
 // organização a rota chamou; o que o Google responderia não muda essa pergunta.
 vi.mock("@/lib/mapas/credencial", async (importOriginal) => ({
