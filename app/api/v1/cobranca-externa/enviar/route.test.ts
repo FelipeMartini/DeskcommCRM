@@ -7,9 +7,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { ApiError } from "@/lib/api/types";
 import { openSharedContactConversation } from "@/lib/messaging/open-shared-contact-conversation";
 
 import { POST } from "./route";
+
+// O que o recibo da `Idempotency-Key` recebeu para comparar, em cada pedido.
+const recibos = vi.hoisted(() => ({ corpos: [] as Array<Record<string, unknown>> }));
 
 vi.mock("@/app/api/v1/messages/_handler", () => ({ sendMessageHandler: vi.fn() }));
 vi.mock("@/lib/api/auth-dual", () => ({
@@ -18,10 +22,16 @@ vi.mock("@/lib/api/auth-dual", () => ({
 }));
 vi.mock("@/lib/api/idempotency", () => ({
   chaveDaRequisicao: (req: Request) => req.headers.get("idempotency-key"),
-  comIdempotencia: async ({ executar }: { executar: () => Promise<{ resposta: unknown }> }) => ({
-    tipo: "executou",
-    ...(await executar()),
-  }),
+  comIdempotencia: async ({
+    corpo,
+    executar,
+  }: {
+    corpo: Record<string, unknown>;
+    executar: () => Promise<{ resposta: unknown }>;
+  }) => {
+    recibos.corpos.push(corpo);
+    return { tipo: "executou", ...(await executar()) };
+  },
 }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
 vi.mock("@/lib/impersonate/support", () => ({ requireSupportWrite: vi.fn(async () => null) }));
@@ -113,8 +123,15 @@ const CORPO = {
   body: "Sua fatura: https://loja.example.com/p/abc",
 };
 
+const PDF = {
+  url: "https://loja.example.com/api/anexo/abc?exp=1&sig=xyz",
+  filename: "conta-2026-12.pdf",
+};
+const CORPO_COM_PDF = { ...CORPO, body: "Sua conta de dezembro", document: PDF };
+
 beforeEach(() => {
   vi.clearAllMocks();
+  recibos.corpos.length = 0;
   mundo.achado = { id: CONTATO, phone_number: "+5511999990000" };
   mundo.settings = {
     cobranca_externa: { etiqueta: "aprovado", dominios: ["loja.example.com"] },
@@ -255,6 +272,135 @@ describe("POST /api/v1/cobranca-externa/enviar", () => {
 
     expect(res.status).toBe(status);
     expect(sendMessageHandler).not.toHaveBeenCalled();
+  });
+
+  describe("com PDF", () => {
+    it("envia como documento: legenda, nome, tipo fixo e a mesma marca da chave", async () => {
+      const res = await POST(pedido(CORPO_COM_PDF));
+
+      expect(res.status).toBe(201);
+      expect((await res.json()).data).toEqual({ message_id: "msg-1", status: "sent" });
+      const [, ctx, entrada] = vi.mocked(sendMessageHandler).mock.calls[0]!;
+      expect(ctx).toMatchObject({ organization_id: ORG, semPreviaDeLink: true });
+      expect(entrada).toEqual({
+        conversation_id: "conv-1",
+        type: "document",
+        body: CORPO_COM_PDF.body,
+        media_url: PDF.url,
+        media_mime: "application/pdf",
+        media_filename: "conta-2026-12.pdf",
+        metadata: { cobranca_externa_token_id: ID_DA_CHAVE, cobranca_externa_pedido: PEDIDO_UNICO },
+      });
+      expect(mundo.escritas).toContainEqual({ tabela: "contacts", valores: { force_human: true } });
+    });
+
+    it("o endereço vai ao envio normalizado, o mesmo que a lista de domínios conferiu", async () => {
+      await POST(
+        pedido({
+          ...CORPO_COM_PDF,
+          document: { ...PDF, url: "https://LOJA.example.com:443/api/anexo/abc?sig=xyz" },
+        }),
+      );
+
+      const [, , entrada] = vi.mocked(sendMessageHandler).mock.calls[0]!;
+      expect(entrada).toMatchObject({
+        media_url: "https://loja.example.com/api/anexo/abc?sig=xyz",
+      });
+    });
+
+    it.each([
+      ["http", "http://loja.example.com/a.pdf"],
+      ["de outro domínio", "https://outra.example.net/a.pdf"],
+      ["com usuário", "https://u:s@loja.example.com/a.pdf"],
+      ["com porta", "https://loja.example.com:8443/a.pdf"],
+      ["com fragmento", "https://loja.example.com/a.pdf#x"],
+      ["de IP", "https://203.0.113.9/a.pdf"],
+      ["do servidor interno", "https://10.1.1.4/a.pdf"],
+    ])("recusa o endereço %s antes de qualquer efeito", async (_caso, url) => {
+      const res = await POST(pedido({ ...CORPO_COM_PDF, document: { ...PDF, url } }));
+
+      expect(res.status).toBe(422);
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+      expect(openSharedContactConversation).not.toHaveBeenCalled();
+      expect(mundo.escritas).toEqual([]);
+    });
+
+    it("a legenda também só leva link de domínio permitido", async () => {
+      const res = await POST(
+        pedido({ ...CORPO_COM_PDF, body: "Pague em https://outra.example.net/p" }),
+      );
+
+      expect(res.status).toBe(422);
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["campo a mais no documento", { ...PDF, mime: "text/html" }],
+      ["nome que não é PDF", { ...PDF, filename: "conta.html" }],
+      ["sem endereço", { filename: "conta.pdf" }],
+    ])("recusa %s", async (_caso, document) => {
+      const res = await POST(pedido({ ...CORPO_COM_PDF, document }));
+
+      expect(res.status).toBe(422);
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+    });
+
+    it("a recusa do envio por endereço interno chega como 422, e a mensagem não existe", async () => {
+      vi.mocked(sendMessageHandler).mockRejectedValue(
+        new ApiError(422, "unsafe_media_url", undefined, "rid", "media_url recusada."),
+      );
+
+      const res = await POST(pedido(CORPO_COM_PDF));
+
+      expect(res.status).toBe(422);
+      expect((await res.json()).error.code).toBe("unsafe_media_url");
+    });
+
+    it.each([
+      ["failed", "failed"],
+      ["queued", "failed"],
+    ])("PDF que o canal devolve %s volta %s, nunca em fila", async (devolvido, esperado) => {
+      vi.mocked(sendMessageHandler).mockResolvedValue({ id: "msg-1", status: devolvido } as never);
+
+      const res = await POST(pedido(CORPO_COM_PDF));
+
+      expect(res.status).toBe(201);
+      expect((await res.json()).data).toEqual({ message_id: "msg-1", status: esperado });
+    });
+
+    it("o recibo da chave compara o pedido sem a assinatura do endereço", async () => {
+      await POST(pedido(CORPO_COM_PDF));
+      await POST(
+        pedido({
+          ...CORPO_COM_PDF,
+          document: { ...PDF, url: "https://loja.example.com/api/anexo/abc?exp=2&sig=outra" },
+        }),
+      );
+
+      expect(recibos.corpos).toHaveLength(2);
+      expect(recibos.corpos[0]).toEqual(recibos.corpos[1]);
+      expect(recibos.corpos[0]).toMatchObject({
+        document: { url: "https://loja.example.com/api/anexo/abc" },
+      });
+    });
+
+    it("com o teto atingido o PDF também é recusado, como o texto", async () => {
+      mundo.enviadasEm24h = 20;
+
+      const res = await POST(pedido(CORPO_COM_PDF));
+
+      expect(res.status).toBe(429);
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+    });
+
+    it("pedido de PDF que já virou mensagem devolve o recibo sem enviar de novo", async () => {
+      mundo.jaEnviada = { id: "msg-0", status: "sent" };
+
+      const res = await POST(pedido(CORPO_COM_PDF));
+
+      expect((await res.json()).data).toEqual({ message_id: "msg-0", status: "sent" });
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+    });
   });
 
   it("mensagem que ficaria na fila vira falha, para não sair depois", async () => {
