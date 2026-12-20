@@ -60,11 +60,14 @@ export async function POST(req: NextRequest): Promise<Response> {
     scope: ESCOPO_COBRANCA_EXTERNA,
   });
   if (!authz.ok) return authz.response;
-  // Porta de integração: pela tela se envia pela caixa de entrada.
-  if (authz.via !== "token" || authz.actor.type !== "api_token") {
+  // Porta de integração: pela tela se envia pela caixa de entrada. Escrito pelo lado positivo
+  // (`=== "api_token"`): um guarda por exclusão deixaria passar o ator `module`
+  // (`tests/unit/ator-modulo-nao-vira-pessoa.test.ts`).
+  const actor = authz.via === "token" && authz.actor.type === "api_token" ? authz.actor : null;
+  if (!actor) {
     return fail("forbidden", "Esta rota aceita só a chave de uma integração.", 403, { requestId });
   }
-  const { organizationId, actor } = authz;
+  const { organizationId } = authz;
   const tokenId = actor.id;
 
   const teto = await tetoDeEscritaDoToken(authz, "cobranca_externa", requestId);
