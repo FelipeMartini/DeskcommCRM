@@ -105,7 +105,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       .update({
         status: "failed",
         error_code: "cobranca_externa_nao_enviada",
-        error_message: "Não enviada: o WhatsApp não estava pronto. Envie de novo pelo sistema de origem.",
+        error_message:
+          "Não enviada: o WhatsApp não estava pronto. Envie de novo pelo sistema de origem.",
       })
       .eq("organization_id", organizationId)
       .eq("id", messageId)
@@ -127,7 +128,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     if (erroDoAnterior) recusar(500, "internal_error", "Não foi possível conferir o pedido.");
     const jaExiste = anterior as { id: string; status: string } | null;
     if (jaExiste) {
-      return { message_id: jaExiste.id, status: await falharSeNaFila(jaExiste.id, jaExiste.status) };
+      return {
+        message_id: jaExiste.id,
+        status: await falharSeNaFila(jaExiste.id, jaExiste.status),
+      };
     }
 
     const { data: org, error: erroDaOrg } = await admin
@@ -137,10 +141,15 @@ export async function POST(req: NextRequest): Promise<Response> {
       .maybeSingle();
     if (erroDaOrg) recusar(500, "internal_error", "Não foi possível ler a configuração.");
     const config = lerConfiguracao((org as { settings?: unknown } | null)?.settings);
-    if (!config) return recusar(403, "forbidden", "Cobrança externa não configurada nesta organização.");
+    if (!config)
+      return recusar(403, "forbidden", "Cobrança externa não configurada nesta organização.");
 
     if (!linksPermitidos(corpo.body, config.dominios)) {
-      recusar(422, "validation_failed", "O texto tem link ou endereço fora dos domínios permitidos.");
+      recusar(
+        422,
+        "validation_failed",
+        "O texto tem link ou endereço fora dos domínios permitidos.",
+      );
     }
 
     const achado = await encontrarContatoPorTelefone(admin, organizationId, corpo.phone_number);
@@ -170,7 +179,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     // O envio sai para o número PRINCIPAL da ficha: pedido por um secundário
     // cobraria num número diferente do que o site informou.
     if (achado.achado_pelo_extra) {
-      return recusar(409, "state_conflict", "Este é um número secundário na ficha. Use o principal.");
+      return recusar(
+        409,
+        "state_conflict",
+        "Este é um número secundário na ficha. Use o principal.",
+      );
     }
 
     // Teto lido do banco, que não zera quando o Redis reinicia. Falha fechada.
@@ -181,7 +194,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       .eq("organization_id", organizationId)
       .eq(`metadata->>${MARCA_DA_CHAVE_NA_MENSAGEM}`, tokenId)
       .gte("created_at", desde);
-    if (erroDoTeto || count === null) recusar(500, "internal_error", "Não foi possível conferir o teto diário.");
+    if (erroDoTeto || count === null)
+      recusar(500, "internal_error", "Não foi possível conferir o teto diário.");
     if ((count ?? 0) >= TETO_DIARIO_POR_CHAVE) {
       recusar(429, "rate_limited", "Teto diário de cobranças desta chave atingido.");
     }
@@ -230,7 +244,11 @@ export async function POST(req: NextRequest): Promise<Response> {
 
     // O mesmo freio anti-banimento do envio comum (espaçamento e teto do número).
     const ritmo = await depsDoRitmo(admin);
-    const segurado = await segurarEnvioPorToken(ritmo, { organizationId, conversationId, requestId });
+    const segurado = await segurarEnvioPorToken(ritmo, {
+      organizationId,
+      conversationId,
+      requestId,
+    });
 
     const message = await sendMessageHandler(
       admin,
@@ -243,13 +261,15 @@ export async function POST(req: NextRequest): Promise<Response> {
       },
     );
     // A mensagem já saiu: falha de contabilidade não pode virar erro do pedido.
-    await registrarEnvioPorToken(ritmo, organizationId, segurado, message.status).catch((erro: unknown) => {
-      logger.warn("cobranca_externa: envio não contado no ritmo", {
-        organization_id: organizationId,
-        message_id: message.id,
-        motivo: erro instanceof Error ? erro.message : "erro_desconhecido",
-      });
-    });
+    await registrarEnvioPorToken(ritmo, organizationId, segurado, message.status).catch(
+      (erro: unknown) => {
+        logger.warn("cobranca_externa: envio não contado no ritmo", {
+          organization_id: organizationId,
+          message_id: message.id,
+          motivo: erro instanceof Error ? erro.message : "erro_desconhecido",
+        });
+      },
+    );
 
     const status = await falharSeNaFila(message.id, message.status);
 
@@ -276,7 +296,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       executar: async () => ({ resposta: await enviar(), status: 201 }),
     });
     if (desfecho.tipo === "conflito") {
-      return fail("idempotency_conflict", "Idempotency-Key já usada com outro corpo.", 409, { requestId });
+      return fail("idempotency_conflict", "Idempotency-Key já usada com outro corpo.", 409, {
+        requestId,
+      });
     }
     if (desfecho.tipo === "em_curso") {
       return fail("idempotency_in_progress", "O mesmo pedido ainda está em andamento.", 409, {
