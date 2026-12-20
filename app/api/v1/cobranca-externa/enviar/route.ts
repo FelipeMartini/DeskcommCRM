@@ -1,0 +1,263 @@
+/**
+ * POST /api/v1/cobranca-externa/enviar — um site de fora manda UMA cobrança por
+ * WhatsApp com uma chave que só sabe fazer isso (`cobranca_externa:enviar`).
+ *
+ * Corpo `{ phone_number, body }` e cabeçalho `Idempotency-Key: <uuid>`.
+ * Resposta `{ data: { message_id, status } }`: nenhum dado do contato nem da
+ * conversa volta. Só `status: "sent"` é envio; `failed` não se reenvia com a
+ * mesma chave.
+ *
+ * O que a rota recusa, sempre antes de gravar a mensagem: organização sem
+ * configuração, link fora dos domínios, contato sem a etiqueta de aprovação (ela
+ * NÃO cria nem etiqueta contato), teto diário e canal fora do ar. Nada fica em
+ * fila: cobrança que sai horas depois, sem ninguém saber, é pior que a recusa.
+ */
+import { randomUUID } from "node:crypto";
+import { type NextRequest } from "next/server";
+import { z } from "zod";
+
+import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { chaveDaRequisicao, comIdempotencia } from "@/lib/api/idempotency";
+import { ApiError } from "@/lib/api/types";
+import { fail, ok } from "@/lib/api/wrappers";
+import { audit } from "@/lib/audit";
+import { encontrarContatoPorTelefone } from "@/lib/channels/contato-por-telefone";
+import {
+  ESCOPO_COBRANCA_EXTERNA,
+  MARCA_DA_CHAVE_NA_MENSAGEM,
+  TETO_DIARIO_POR_CHAVE,
+  corpoDaCobrancaSchema,
+  lerConfiguracao,
+  linksPermitidos,
+} from "@/lib/cobranca-externa/regras";
+import { requireSupportWrite } from "@/lib/impersonate/support";
+import { openSharedContactConversation } from "@/lib/messaging/open-shared-contact-conversation";
+import {
+  depsDoRitmo,
+  registrarEnvioPorToken,
+  segurarEnvioPorToken,
+} from "@/lib/messaging/ritmo-do-envio-por-token";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+export const dynamic = "force-dynamic";
+
+const ENDPOINT = "POST /api/v1/cobranca-externa/enviar";
+
+type Resultado = { message_id: string; status: string };
+
+export async function POST(req: NextRequest): Promise<Response> {
+  const supportDenied = await requireSupportWrite();
+  if (supportDenied) return supportDenied;
+
+  const requestId = randomUUID();
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "cobranca_externa",
+    role: "agent",
+    scope: ESCOPO_COBRANCA_EXTERNA,
+  });
+  if (!authz.ok) return authz.response;
+  // Porta de integração: pela tela se envia pela caixa de entrada.
+  if (authz.via !== "token" || authz.actor.type !== "api_token") {
+    return fail("forbidden", "Esta rota aceita só a chave de uma integração.", 403, { requestId });
+  }
+  const { organizationId, actor } = authz;
+  const tokenId = actor.id;
+
+  const teto = await tetoDeEscritaDoToken(authz, "cobranca_externa", requestId);
+  if (teto) return teto;
+
+  // Obrigatória aqui: sem ela, uma retentativa do site cobra a pessoa duas vezes.
+  const chave = chaveDaRequisicao(req);
+  if (chave === null || !z.string().uuid().safeParse(chave).success) {
+    return fail("validation_error", "Idempotency-Key (UUID) é obrigatória.", 400, { requestId });
+  }
+
+  const lido = corpoDaCobrancaSchema.safeParse(await req.json().catch(() => null));
+  if (!lido.success) {
+    return fail("validation_failed", "Corpo inválido: envie só phone_number e body.", 422, {
+      requestId,
+      details: { campos: lido.error.issues.map((i) => i.path.join(".")) },
+    });
+  }
+  const corpo = lido.data;
+  const admin = createAdminClient();
+
+  const recusar = (status: number, codigo: string, mensagem: string): never => {
+    throw new ApiError(status, codigo, undefined, requestId, mensagem);
+  };
+  // Contato inexistente e contato sem aprovação dão a MESMA resposta: a chave não
+  // pode servir para descobrir quem está no CRM.
+  const naoAprovado = () => recusar(403, "forbidden", "Contato não aprovado para cobrança.");
+
+  const enviar = async (): Promise<Resultado> => {
+    const { data: org, error: erroDaOrg } = await admin
+      .from("organizations")
+      .select("settings")
+      .eq("id", organizationId)
+      .maybeSingle();
+    if (erroDaOrg) recusar(500, "internal_error", "Não foi possível ler a configuração.");
+    const config = lerConfiguracao((org as { settings?: unknown } | null)?.settings);
+    if (!config) return recusar(403, "forbidden", "Cobrança externa não configurada nesta organização.");
+
+    if (!linksPermitidos(corpo.body, config.dominios)) {
+      recusar(422, "validation_failed", "O texto tem link ou endereço fora dos domínios permitidos.");
+    }
+
+    const achado = await encontrarContatoPorTelefone(admin, organizationId, corpo.phone_number);
+    if (!achado) return naoAprovado();
+    const { data: contato, error: erroDoContato } = await admin
+      .from("contacts")
+      .select("tags, is_blocked, is_personal, is_anonymized")
+      .eq("organization_id", organizationId)
+      .eq("id", achado.id)
+      .maybeSingle();
+    if (erroDoContato) recusar(500, "internal_error", "Não foi possível conferir o contato.");
+    const ficha = contato as {
+      tags: string[] | null;
+      is_blocked: boolean | null;
+      is_personal: boolean | null;
+      is_anonymized: boolean | null;
+    } | null;
+    if (
+      !ficha ||
+      !ficha.tags?.includes(config.etiqueta) ||
+      ficha.is_blocked ||
+      ficha.is_personal ||
+      ficha.is_anonymized
+    ) {
+      return naoAprovado();
+    }
+    // O envio sai para o número PRINCIPAL da ficha: pedido por um secundário
+    // cobraria num número diferente do que o site informou.
+    if (achado.achado_pelo_extra) {
+      return recusar(409, "state_conflict", "Este é um número secundário na ficha. Use o principal.");
+    }
+
+    // Teto lido do banco, que não zera quando o Redis reinicia. Falha fechada.
+    const desde = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { count, error: erroDoTeto } = await admin
+      .from("messages")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", organizationId)
+      .eq(`metadata->>${MARCA_DA_CHAVE_NA_MENSAGEM}`, tokenId)
+      .gte("created_at", desde);
+    if (erroDoTeto || count === null) recusar(500, "internal_error", "Não foi possível conferir o teto diário.");
+    if ((count ?? 0) >= TETO_DIARIO_POR_CHAVE) {
+      recusar(429, "rate_limited", "Teto diário de cobranças desta chave atingido.");
+    }
+
+    let conversationId: string;
+    try {
+      // O telefone vai junto para a escolha do canal preferir um que disca número.
+      const aberta = await openSharedContactConversation(admin, organizationId, {
+        contact_id: achado.id,
+        phone_number: corpo.phone_number,
+      });
+      conversationId = aberta.conversation_id;
+    } catch (err) {
+      const motivo = err instanceof Error ? err.message : "open_failed";
+      if (motivo === "session_not_found" || motivo === "session_unavailable") {
+        return recusar(409, "state_conflict", "O WhatsApp está fora do ar. Tente mais tarde.");
+      }
+      if (motivo === "contact_personal") return naoAprovado();
+      return recusar(500, "internal_error", "Não foi possível abrir a conversa.");
+    }
+
+    const { data: conversa, error: erroDaConversa } = await admin
+      .from("conversations")
+      .select("channel_sessions:channel_session_id(status)")
+      .eq("organization_id", organizationId)
+      .eq("id", conversationId)
+      .maybeSingle();
+    const canal = (conversa as { channel_sessions?: { status?: string | null } | null } | null)
+      ?.channel_sessions;
+    if (erroDaConversa || canal?.status !== "WORKING") {
+      recusar(409, "state_conflict", "O WhatsApp está fora do ar. Tente mais tarde.");
+    }
+
+    // A resposta a uma cobrança é de gente: a IA não conversa sobre dinheiro que
+    // outro sistema cobrou. Antes do envio, para não haver janela.
+    const { error: erroDaTrava } = await admin
+      .from("contacts")
+      .update({ force_human: true })
+      .eq("organization_id", organizationId)
+      .eq("id", achado.id);
+    if (erroDaTrava) recusar(500, "internal_error", "Não foi possível preparar o contato.");
+
+    // O mesmo freio anti-banimento do envio comum (espaçamento e teto do número).
+    const ritmo = await depsDoRitmo(admin);
+    const segurado = await segurarEnvioPorToken(ritmo, { organizationId, conversationId, requestId });
+
+    const message = await sendMessageHandler(
+      admin,
+      { organization_id: organizationId, actor, requestId, semPreviaDeLink: true },
+      {
+        conversation_id: conversationId,
+        type: "text",
+        body: corpo.body,
+        metadata: { [MARCA_DA_CHAVE_NA_MENSAGEM]: tokenId },
+      },
+    );
+    await registrarEnvioPorToken(ritmo, organizationId, segurado, message.status);
+
+    let status: string = message.status;
+    // O canal caiu entre a conferência e o envio: a fila reenviaria depois, com
+    // prévia de link e sem o site saber. Vira falha registrada.
+    if (status === "queued") {
+      const { error: erroDaFila } = await admin
+        .from("messages")
+        .update({
+          status: "failed",
+          error_code: "cobranca_externa_nao_enviada",
+          error_message: "Não enviada: o WhatsApp não estava pronto. Envie de novo pelo sistema de origem.",
+        })
+        .eq("organization_id", organizationId)
+        .eq("id", message.id)
+        .eq("status", "queued");
+      if (!erroDaFila) status = "failed";
+    }
+
+    await audit({
+      action: "message.external_charge_sent",
+      actorUserId: null,
+      actorApiTokenId: tokenId,
+      organizationId,
+      resourceType: "message",
+      resourceId: message.id,
+      requestId,
+      metadata: { status },
+    });
+    return { message_id: message.id, status };
+  };
+
+  try {
+    const desfecho = await comIdempotencia<Resultado>({
+      db: admin,
+      organizationId,
+      endpoint: ENDPOINT,
+      chave,
+      corpo,
+      executar: async () => ({ resposta: await enviar(), status: 201 }),
+    });
+    if (desfecho.tipo === "conflito") {
+      return fail("idempotency_conflict", "Idempotency-Key já usada com outro corpo.", 409, { requestId });
+    }
+    if (desfecho.tipo === "em_curso") {
+      return fail("idempotency_in_progress", "O mesmo pedido ainda está em andamento.", 409, {
+        requestId,
+      });
+    }
+    // Recibo novo e repetido respondem igual: 201 com o mesmo corpo.
+    return ok(desfecho.resposta, { status: 201, requestId });
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return fail(err.code, err.message, err.status, {
+        details: err.details as Record<string, unknown> | undefined,
+        requestId,
+      });
+    }
+    throw err;
+  }
+}

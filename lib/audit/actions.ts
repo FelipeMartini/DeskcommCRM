@@ -237,6 +237,8 @@ export const AUDIT_ACTIONS = [
   "lead.field_rejected",
   "lead.tags_changed",
   "message.sent",
+  // Cobrança mandada por um site de fora, pela chave restrita (nosso).
+  "message.external_charge_sent",
   "message.received",
   "message.edited",
   "message.revoked",

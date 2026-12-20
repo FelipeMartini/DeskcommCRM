@@ -16,6 +16,7 @@ import type { NextRequest } from "next/server";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 import { MENSAGEM_DA_RECUSA_DO_MODULO, MODULO_NAO_ENTRA_AQUI } from "@/lib/auth/modulo-autorizado";
+import { ESCOPO_COBRANCA_EXTERNA } from "@/lib/cobranca-externa/regras";
 import { createMcpServer } from "@/lib/mcp/server";
 import { extractBearer, McpAuthError, validateBearerToken } from "@/lib/mcp/auth";
 import { enderecosOAuth } from "@/lib/mcp/oauth/config";
@@ -93,6 +94,15 @@ async function handle(req: NextRequest): Promise<Response> {
   // passa pela área consentida. Recusa antes de qualquer ferramenta.
   if (auth.actor.type === "module") {
     return jsonRpcError(-32002, MENSAGEM_DA_RECUSA_DO_MODULO[MODULO_NAO_ENTRA_AQUI], 403, requestId);
+  }
+
+  // A chave restrita de cobrança externa não entra no MCP, nem para listar o que
+  // existe: ela só tem uma porta (nosso).
+  if (
+    auth.scopes.includes(ESCOPO_COBRANCA_EXTERNA) &&
+    !auth.scopes.some((s) => s.startsWith("mcp:"))
+  ) {
+    return jsonRpcError(-32002, "This token only works on the external charge endpoint.", 403, requestId);
   }
 
   const idempotencyKey = chaveDaRequisicao(req);

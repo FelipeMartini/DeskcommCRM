@@ -108,6 +108,12 @@ const SCOPES: { id: string; label: string }[] = [
       "Marcar comparecimento na agenda (Realizado / Não compareceu) depois do horário, sem abrir a tela (exige também AGIR no CRM e tratar o token como gerente)",
   },
   { id: "audit:read", label: "Ler o log de auditoria" },
+  // Chave restrita (nosso): marcada SOZINHA, não abre nada além da rota de cobrança.
+  {
+    id: "cobranca_externa:enviar",
+    label:
+      "Enviar cobrança de um site externo por WhatsApp: só para contatos aprovados por etiqueta, com teto diário",
+  },
 ];
 
 export function ApiTokensClient() {

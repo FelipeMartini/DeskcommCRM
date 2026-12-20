@@ -359,6 +359,13 @@ export interface OutboundEnvelope extends ChannelTenantScope {
    */
   mentions?: string[];
   /**
+   * `false` = não montar o cartão de prévia do link do texto. Montar a prévia faz
+   * o transporte ABRIR o endereço, e um link secreto (pagamento, redefinição) não
+   * pode ser visitado por ninguém além de quem recebe. Opcional: canal que não
+   * sabe desligar ignora. Ausente = o comportamento de sempre.
+   */
+  linkPreview?: boolean;
+  /**
    * As mensagens do cliente que ESTA resposta lê, pelo id que o PROVIDER conhece
    * (`messages.external_id` das linhas de entrada) — para o canal marcá-las como
    * lidas depois do envio (o visto azul, #2981).

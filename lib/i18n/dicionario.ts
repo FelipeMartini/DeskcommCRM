@@ -9740,6 +9740,9 @@ export const DICIONARIO: Traducoes = {
   "Enviar avisos institucionais sem alterar a fila, SLA ou silenciar a IA": {
     es: "Enviar avisos institucionales sin alterar la cola, el SLA ni silenciar la IA",
   },
+  "Enviar cobrança de um site externo por WhatsApp: só para contatos aprovados por etiqueta, com teto diário": {
+    es: "Enviar cobros de un sitio externo por WhatsApp: solo a contactos aprobados por etiqueta, con límite diario",
+  },
   "Aviso institucional": { es: "Aviso institucional" },
   "Agentes de IA não podem enviar mensagens institucionais.": {
     es: "Los agentes de IA no pueden enviar mensajes institucionales.",

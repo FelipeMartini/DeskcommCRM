@@ -1276,6 +1276,8 @@ export class WahaClient {
     text: string,
     replyTo?: string | null,
     mentions?: readonly string[] | null,
+    /** `linkPreview: false` impede o motor de abrir o link para montar o cartão. */
+    opcoes?: { linkPreview?: boolean },
   ): Promise<unknown> {
     const res = await this.fetchComTeto(`${this.baseUrl}/api/sendText`, {
       method: "POST",
@@ -1293,6 +1295,8 @@ export class WahaClient {
         text,
         ...(replyTo ? { reply_to: replyTo } : {}),
         ...(mentions?.length ? { mentions: [...mentions] } : {}),
+        // Só o `false` viaja: ausente, o corpo é o de sempre.
+        ...(opcoes?.linkPreview === false ? { linkPreview: false } : {}),
       }),
     });
     // `recusaDoEnvio` lê o CORPO: é lá que o código do WhatsApp (463/475) vem.

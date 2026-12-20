@@ -69,6 +69,31 @@ describe("/api/mcp — token de módulo", () => {
 // #5836: o transporte do SDK recusa por padrão todo corpo acima de 4 MiB — antes de qualquer
 // ferramenta. `crm_upload_conversation_media` leva o arquivo em base64 no corpo, então a rota
 // tem de aceitar até o teto da ferramenta, e recusar acima dele.
+describe("/api/mcp — chave restrita de cobrança externa", () => {
+  it("a chave que só envia cobrança não entra no MCP", async () => {
+    vi.mocked(validateBearerToken).mockResolvedValue({
+      organizationId: ORG,
+      role: "agent",
+      actor: { type: "api_token", id: "tok-3", role: "agent" },
+      apiTokenId: "tok-3",
+      scopes: ["cobranca_externa:enviar"],
+    });
+    vi.mocked(createMcpServer).mockClear();
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      new NextRequest("http://localhost/api/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer dsk_teste", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(createMcpServer).not.toHaveBeenCalled();
+  });
+});
+
 describe("/api/mcp — teto do corpo JSON-RPC", () => {
   const QUATRO_MIB = 4 * 1024 * 1024;
 
