@@ -2023,6 +2023,7 @@ export async function sendMessageHandler(
           body: corpoDoCanal(input.body ?? "") ?? "",
           replyToExternalId: citada?.external_id ?? null,
           ...(jidsMencionados.length > 0 ? { mentions: jidsMencionados } : {}),
+          ...(ctx.semPreviaDeLink ? { linkPreview: false } : {}),
           ...lidas,
         }));
       }

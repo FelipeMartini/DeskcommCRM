@@ -196,6 +196,11 @@ export interface HandlerCtx {
    * `messages:institutional` para envio sem efeitos colaterais no atendimento.
    */
   dispatchMode?: "institutional";
+  /**
+   * O texto sai sem cartão de prévia de link (`OutboundEnvelope.linkPreview`).
+   * Só a rota de cobrança externa o preenche; nunca vem do corpo da requisição.
+   */
+  semPreviaDeLink?: true;
   requestId: string;
   /**
    * Idioma de quem chamou, só quando é um usuário humano de verdade — as

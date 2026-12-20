@@ -180,6 +180,9 @@ export const PUBLIC_PATHS: RegExp[] = [
   // método é a própria rota, como sempre foi.
   /^\/api\/v1\/agenda\/agendamentos$/,
   /^\/api\/v1\/conversations\/open-with-contact$/,
+  // COBRANÇA DE UM SITE DE FORA (nosso): só Bearer `dsk_…` com o escopo
+  // `cobranca_externa:enviar`, conferido DENTRO da rota, que recusa sessão.
+  /^\/api\/v1\/cobranca-externa\/enviar$/,
   // CRIAÇÃO DE RASCUNHO SUGERIDO SERVER-TO-SERVER (issue #1611). Mesma
   // dualidade da linha acima: sessão OU Bearer `dsk_…` com escopo `mcp:write`,
   // resolvida por `lib/api/auth-dual.ts` DENTRO da rota

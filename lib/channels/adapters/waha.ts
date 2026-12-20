@@ -561,6 +561,9 @@ export const wahaAdapter: ChannelAdapter = {
           // A menção em grupo (#5879): a mesma régua da citação — sem lista, o
           // pedido sai igual ao de antes. Ver `OutboundEnvelope.mentions`.
           envelope.mentions?.length ? envelope.mentions : null,
+          // Sem prévia só quando pedido (link secreto de pagamento); nos demais
+          // o argumento nem vai.
+          ...(envelope.linkPreview === false ? [{ linkPreview: false }] : []),
         ),
       );
     }
