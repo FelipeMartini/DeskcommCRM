@@ -179,6 +179,15 @@ describe("provedoresAtivosDaInstalacao — o registro que a cláusula lê", () =
     expect(texto).toContain("DeepSeek (China — declaração do provedor, consultada em 12/11/2026)");
   });
 
+  it("OmniRouter configurado conta como anthropic ativo, mesmo sem chave dele", async () => {
+    const ativos = await provedoresAtivosDaInstalacao(dbDeCredenciais([]), {
+      OMNIROUTER_BASE_URL: "https://omnirouter.example.com/v1",
+      OMNIROUTER_API_KEY: "chave-de-teste",
+    });
+
+    expect(ativos).toEqual(["anthropic"]);
+  });
+
   it("credencial desativada ou ainda não validada NÃO entra na lista", async () => {
     const db = dbDeCredenciais([
       { provider: "google", is_active: false, validated_at: "2026-11-01T10:00:00Z" },

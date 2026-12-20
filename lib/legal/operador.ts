@@ -27,6 +27,8 @@ import {
 } from "@/lib/ai/pontos/provedores";
 import { PROVEDORES_DE_SERVICO } from "@/lib/ai/pontos/provedores-de-servico";
 import { lerAmbiente, type FonteDeAmbiente } from "@/lib/instalacao/ambiente";
+import { variaveisDoOmniRouter } from "@/lib/ai/omnirouter";
+import { omniRouterConfigurado, variaveisDoOmniRouterDaInstalacao } from "@/lib/ai/omnirouter-ativo";
 
 export interface Operador {
   /** Nome do sistema nesta instalação (respeita marca própria). */
@@ -417,7 +419,12 @@ export async function provedoresAtivosDaInstalacao(
   const ativos = new Set<string>(
     ((data ?? []) as { provider: string }[]).map((linha) => linha.provider),
   );
-  for (const [id, temChave] of Object.entries(lerAmbiente(ambiente).chavesDeProvedor)) {
+  // O OmniRouter configurado serve o anthropic sem chave dele: o texto do turno sai por ali, e omiti-lo
+  // esconderia uma transferência que existe. No ambiente real vale o que a tela gravou (depois o `.env`).
+  const omniRouter = omniRouterConfigurado(
+    ambiente === process.env ? await variaveisDoOmniRouterDaInstalacao() : variaveisDoOmniRouter(ambiente),
+  );
+  for (const [id, temChave] of Object.entries(lerAmbiente(ambiente, omniRouter).chavesDeProvedor)) {
     if (temChave) ativos.add(id);
   }
 

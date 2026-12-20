@@ -236,6 +236,8 @@
       "GET /api/v1/attendants/sectors",
       "GET /api/v1/settings/atendimento",
       "GET /api/v1/settings/campanhas",
+      "GET /api/v1/settings/campanhas-whatsapp",
+      "GET /api/v1/settings/contatos-pessoais",
       "GET /api/v1/settings/links-de-contato",
       "GET /api/v1/settings/proposal-templates",
       "GET /api/v1/settings/proposal-templates/[id]",
@@ -252,6 +254,7 @@
       "PATCH /api/v1/settings/atendimento",
       "PATCH /api/v1/settings/campanhas",
       "PATCH /api/v1/settings/catalogo",
+      "PATCH /api/v1/settings/contatos-pessoais",
       "PATCH /api/v1/settings/links-de-contato",
       "PATCH /api/v1/settings/proposal-templates/[id]",
       "PATCH /api/v1/settings/proposals",
@@ -261,7 +264,8 @@
       "PATCH /api/v1/settings/task-plans",
       "POST /api/v1/settings/proposal-templates",
       "POST /api/v1/settings/proposal-templates/importar",
-      "POST /api/v1/settings/sons"
+      "POST /api/v1/settings/sons",
+      "PUT /api/v1/settings/campanhas-whatsapp"
     ],
     "contatos": [
       "DELETE /api/v1/companies/[id]",
@@ -375,6 +379,7 @@
       "GET /api/v1/pipelines/default",
       "GET /api/v1/pipelines/exportar",
       "PATCH /api/v1/pipelines/[id]",
+      "PATCH /api/v1/pipelines/[id]/config",
       "PATCH /api/v1/pipelines/[id]/stages/[id]",
       "POST /api/v1/pipelines",
       "POST /api/v1/pipelines/[id]/negocios",
@@ -1858,12 +1863,32 @@
       ],
       "resposta": []
     },
+    "/api/v1/settings/campanhas-whatsapp": {
+      "corpo": [
+        {
+          "nome": "campanhasEntradaSchema",
+          "origem": "@/lib/ai/elegibilidade/campanha-gravacao",
+          "hash": "75ec4aff92354aa3"
+        }
+      ],
+      "resposta": []
+    },
     "/api/v1/settings/catalogo": {
       "corpo": [
         {
           "nome": "patchSchema",
           "origem": "local",
           "hash": "74c95be5b1a8424d"
+        }
+      ],
+      "resposta": []
+    },
+    "/api/v1/settings/contatos-pessoais": {
+      "corpo": [
+        {
+          "nome": "configPessoalMudancaSchema",
+          "origem": "@/lib/contacts/configuracao-pessoal",
+          "hash": "47c37e51e294dd96"
         }
       ],
       "resposta": []

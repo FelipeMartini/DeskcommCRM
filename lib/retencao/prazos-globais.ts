@@ -3,7 +3,7 @@
  *
  * ── Por que este arquivo existe ──────────────────────────────────────────────
  *
- * Os 15 prazos abaixo viviam só no `.env` do servidor: trocar um era editar arquivo e reiniciar, e o
+ * Os prazos abaixo viviam só no `.env` do servidor: trocar um era editar arquivo e reiniciar, e o
  * administrador de uma instalação que ele mesmo não opera não alcançava nenhum. Agora cada um é uma chave
  * do catálogo da instalação (`lib/instalacao/catalogo.ts`, grupo `retencao`) e o cron lê pelo resolvedor
  * (`valorDaInstalacao`): o que a tela grava vence, e o `.env` é só o valor de partida.
@@ -51,6 +51,8 @@ import {
   RETENCAO_PROSPECCAO_DIAS_PISO,
   RETENCAO_RASCUNHO_DIAS_PADRAO,
   RETENCAO_RASCUNHO_DIAS_PISO,
+  RETENCAO_RECEBIMENTOS_DA_HOTELARIA_DIAS_PADRAO,
+  RETENCAO_RECEBIMENTOS_DA_HOTELARIA_DIAS_PISO,
   RETENCAO_RITMO_DE_ENVIO_DIAS_PADRAO,
   RETENCAO_RITMO_DE_ENVIO_DIAS_PISO,
   RETENCAO_TELEMETRIA_DE_IA_DIAS_PADRAO,
@@ -187,6 +189,14 @@ export const PRAZOS_GLOBAIS: readonly PrazoGlobal[] = [
       "O registro de quando cada número enviou por último, que mede o espaçamento do próximo envio. O último de cada número nunca é apagado, e nenhum leitor olha mais longe que isto.",
     padrao: RETENCAO_RITMO_DE_ENVIO_DIAS_PADRAO,
     piso: RETENCAO_RITMO_DE_ENVIO_DIAS_PISO,
+  },
+  {
+    chave: "HOTELARIA_RECEBIMENTOS_RETENCAO_DIAS",
+    rotulo: "Recibos de entrega da hotelaria",
+    oQueE:
+      "O registro de cada reserva que chegou pela integração (origem, estado e motivo da recusa), sem o conteúdo da reserva. Só existe onde o módulo de hotelaria foi instalado.",
+    padrao: RETENCAO_RECEBIMENTOS_DA_HOTELARIA_DIAS_PADRAO,
+    piso: RETENCAO_RECEBIMENTOS_DA_HOTELARIA_DIAS_PISO,
   },
 ];
 
