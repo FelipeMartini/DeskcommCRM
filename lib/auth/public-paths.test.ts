@@ -4,6 +4,9 @@
  * larga demais, some em silêncio do CI — foi exatamente o bug achado provando
  * a Task 6 (heartbeat do agente bloqueado por faltar aqui).
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, it, expect } from "vitest";
 
 import { isPublicPath } from "@/lib/auth/public-paths";
@@ -168,19 +171,34 @@ describe("isPublicPath", () => {
       expect(isPublicPath(caminho)).toBe(true);
     });
 
+    // Estes eram "não libera" até o oficial (Spec 33) convertê-los para chave. A
+    // porta abrir é decisão dele; o que continua sendo cobrado é a guarda: escopo
+    // próprio `config:*` E papel de administrador, em toda chamada da rota.
+    it.each([
+      ["pipelines/default", "/api/v1/pipelines/default"],
+      ["pipelines/[id]/board", `/api/v1/pipelines/${ORG}/board`],
+      ["pipelines/[id]/forecast", `/api/v1/pipelines/${ORG}/forecast`],
+      ["ai/knowledge/reindex-all", "/api/v1/ai/knowledge/reindex-all"],
+      ["ai/knowledge/sources/upload", "/api/v1/ai/knowledge/sources/upload"],
+      ["ai/knowledge/sources/[id]", `/api/v1/ai/knowledge/sources/${ORG}`],
+      ["ai/followup-flows/[id]/duplicate", `/api/v1/ai/followup-flows/${ORG}/duplicate`],
+    ])("%s é porta do oficial: chave só com config:* e administrador", (pasta, caminho) => {
+      expect(isPublicPath(caminho)).toBe(true);
+      const fonte = readFileSync(join(process.cwd(), "app/api/v1", pasta, "route.ts"), "utf8");
+      const chamadas = [...fonte.matchAll(/resolveAuthDual\([^{]*\{([^}]*)\}/g)].map((m) => m[1]);
+      expect(chamadas.length).toBeGreaterThan(0);
+      for (const opcoes of chamadas) {
+        expect(opcoes).toMatch(/scope: "config:(read|write)"/);
+        expect(opcoes).toContain('tokenRole: "admin"');
+      }
+    });
+
     it.each([
       // irmãos literais que não têm Bearer
-      "/api/v1/pipelines/default",
-      `/api/v1/pipelines/${ORG}/board`,
-      `/api/v1/pipelines/${ORG}/forecast`,
       "/api/v1/ai/knowledge/chave",
       "/api/v1/ai/knowledge/provedor",
-      "/api/v1/ai/knowledge/reindex-all",
-      "/api/v1/ai/knowledge/sources/upload",
-      `/api/v1/ai/knowledge/sources/${ORG}`,
       "/api/v1/ai/memory/versions",
       // sub-paths do follow-up que seguem só com a tela
-      `/api/v1/ai/followup-flows/${ORG}/duplicate`,
       `/api/v1/ai/followup-flows/${ORG}/rollback`,
       // segmento que não tem forma de UUID
       "/api/v1/pipelines/abc",
