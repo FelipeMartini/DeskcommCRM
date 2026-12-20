@@ -118,7 +118,10 @@ const deriveMock = vi.fn(async () => "descrição da imagem");
 vi.mock("@/lib/messaging/media/derive", () => ({ deriveMediaText: deriveMock }));
 
 const resolveOrgLlmConfigMock = vi.fn();
-vi.mock("@/lib/agent-engine/edge/llm/credentials", () => ({
+// Parcial: o worker deste fork também chama `llmEdgeConfigFromEnv` (a config compartilhada, que
+// leva o gateway da instalação); só a resolução da credencial é dublê.
+vi.mock("@/lib/agent-engine/edge/llm/credentials", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   resolveOrgLlmConfig: resolveOrgLlmConfigMock,
 }));
 

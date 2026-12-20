@@ -67,6 +67,8 @@ vi.mock("@/lib/supabase/admin", () => ({
         eq: () => q,
         in: () => q,
         limit: () => q,
+        order: () => q,
+        range: () => q,
         then: (r: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(r),
       };
       const apagando: Record<string, unknown> = {
@@ -88,9 +90,9 @@ beforeEach(() => {
 });
 
 describe("o catálogo oferece exatamente os prazos que o código aplica", () => {
-  it("são 15 prazos, sem chave repetida", () => {
-    expect(PRAZOS_GLOBAIS).toHaveLength(15);
-    expect(new Set(PRAZOS_GLOBAIS.map((p) => p.chave)).size).toBe(15);
+  it("são 16 prazos, sem chave repetida", () => {
+    expect(PRAZOS_GLOBAIS).toHaveLength(16);
+    expect(new Set(PRAZOS_GLOBAIS.map((p) => p.chave)).size).toBe(16);
   });
 
   it.each(PRAZOS_GLOBAIS.map((p) => [p.chave, p] as const))(
@@ -117,14 +119,14 @@ describe("o catálogo oferece exatamente os prazos que o código aplica", () => 
     }
   });
 
-  it("só estes 15 estão no grupo da retenção", () => {
+  it("só estes 16 estão no grupo da retenção", () => {
     const doGrupo = CATALOGO_DA_INSTALACAO.filter((c) => c.grupo === "retencao").map((c) => c.chave);
     expect([...doGrupo].sort()).toEqual(PRAZOS_GLOBAIS.map((p) => p.chave).sort());
   });
 });
 
 describe("prazosDaInstalacao devolve o texto cru de cada chave", () => {
-  it("lê as 15 chaves e devolve exatamente elas", async () => {
+  it("lê as 16 chaves e devolve exatamente elas", async () => {
     const lidos = await prazosDaInstalacao();
     expect(Object.keys(lidos).sort()).toEqual(PRAZOS_GLOBAIS.map((p) => p.chave).sort());
   });
