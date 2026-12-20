@@ -12,6 +12,7 @@
  * `tests/invariants/anexo-de-lead-isolamento-e-poda.test.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pedidoComTamanho } from "@/tests/helpers/pedido-com-tamanho";
 import { NextRequest } from "next/server";
 
 type Linha = Record<string, unknown>;
@@ -105,6 +106,7 @@ const h = vi.hoisted(() => {
     upload: vi.fn(),
     remove: vi.fn(),
     assinar: vi.fn(),
+    info: vi.fn(),
     audit: vi.fn(),
     rpc: vi.fn(),
     org: "11111111-1111-4111-8111-111111111111",
@@ -125,7 +127,7 @@ vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
     from: h.consulta,
     rpc: h.rpc,
-    storage: { from: () => ({ upload: h.upload, remove: h.remove, createSignedUrl: h.assinar }) },
+    storage: { from: () => ({ upload: h.upload, remove: h.remove, createSignedUrl: h.assinar, info: h.info }) },
   }),
 }));
 
@@ -173,11 +175,11 @@ function anexo(id: string, org: string, lead: string, caminho: string): Linha {
 
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 
-function postArquivo(lead: string, fieldKey: string): NextRequest {
+function postArquivo(lead: string, fieldKey: string): Promise<NextRequest> {
   const form = new FormData();
   form.append("field_key", fieldKey);
   form.append("file", new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "voucher.pdf", { type: "application/pdf" }));
-  return new NextRequest(`http://localhost/api/v1/leads/${lead}/attachments`, { method: "POST", body: form });
+  return pedidoComTamanho(`http://localhost/api/v1/leads/${lead}/attachments`, { method: "POST", body: form });
 }
 
 function deleteAnexo(lead: string, attachmentId: string): NextRequest {
@@ -207,6 +209,11 @@ beforeEach(() => {
   h.upload.mockReset().mockResolvedValue({ error: null });
   h.remove.mockReset().mockResolvedValue({ error: null });
   h.assinar.mockReset().mockResolvedValue({ data: { signedUrl: "https://storage.local/assinado" }, error: null });
+  // O objeto guardado tem o tipo gravado na linha do anexo.
+  h.info.mockReset().mockImplementation(async (caminho: string) => ({
+    data: { contentType: h.db.crm_lead_attachments?.find((l) => l.storage_path === caminho)?.mime_type },
+    error: null,
+  }));
   h.audit.mockReset().mockResolvedValue(undefined);
   h.rpc.mockReset().mockResolvedValue({ data: { already_anonymized: false, counts: {}, media_paths: [] }, error: null });
 });
@@ -236,31 +243,40 @@ describe("GET da mídia do anexo", () => {
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("https://storage.local/assinado");
     expect(res.headers.get("cache-control")).toBe("private, no-store");
-    expect(h.assinar).toHaveBeenCalledWith(CAMINHO, 60);
+    expect(h.assinar).toHaveBeenCalledWith(CAMINHO, 60, undefined);
+  });
+
+  it("tipo fora da lista de exibição em linha: o link sai como download", async () => {
+    h.db.crm_lead_attachments = [{ ...anexo(ANEXO, ORG, LEAD, CAMINHO), mime_type: "image/svg+xml" }];
+    const res = await GET_MIDIA(new NextRequest("http://localhost/x"), {
+      params: Promise.resolve({ id: LEAD, attachmentId: ANEXO }),
+    });
+    expect(res.status).toBe(302);
+    expect(h.assinar).toHaveBeenCalledWith(CAMINHO, 60, { download: true });
   });
 });
 
 describe("POST do anexo", () => {
   it("chave fora da régua do funil (`../`) é recusada antes de tocar o Storage", async () => {
-    const res = await POST(postArquivo(LEAD, "../../outra"), ctx(LEAD));
+    const res = await POST(await postArquivo(LEAD, "../../outra"), ctx(LEAD));
     expect(res.status).toBe(422);
     expect(h.upload).not.toHaveBeenCalled();
   });
 
   it("campo que não é `file` no funil do negócio é recusado", async () => {
-    const res = await POST(postArquivo(LEAD, "obs"), ctx(LEAD));
+    const res = await POST(await postArquivo(LEAD, "obs"), ctx(LEAD));
     expect(res.status).toBe(422);
     expect(h.upload).not.toHaveBeenCalled();
   });
 
   it("negócio de OUTRA organização: 404 e nada sobe", async () => {
-    const res = await POST(postArquivo(LEAD_OUTRA, "comprovante"), ctx(LEAD_OUTRA));
+    const res = await POST(await postArquivo(LEAD_OUTRA, "comprovante"), ctx(LEAD_OUTRA));
     expect(res.status).toBe(404);
     expect(h.upload).not.toHaveBeenCalled();
   });
 
   it("upload válido sobe no prefixo da organização e grava a linha dela", async () => {
-    const res = await POST(postArquivo(LEAD, "comprovante"), ctx(LEAD));
+    const res = await POST(await postArquivo(LEAD, "comprovante"), ctx(LEAD));
     expect(res.status).toBe(201);
     const caminho = h.upload.mock.calls[0]?.[0] as string;
     expect(caminho.startsWith(`${ORG}/leads/${LEAD}/comprovante/`)).toBe(true);

@@ -36,12 +36,17 @@ export function resumoDaConfig(patch: PipelineConfigPatch): Record<string, unkno
     vocabulary_changed: !!patch.vocabulary,
     fields_count: patch.fields?.length ?? null,
     lost_reasons_count: patch.lost_reasons?.length ?? null,
+    // #4437: quantas categorias o funil declara. Quais são NÃO entram na auditoria: o vocabulário é do
+    // negócio e a contagem já responde à pergunta que a auditoria faz ("mudou a configuração?").
+    lost_reason_categories_count: patch.lost_reason_categories?.length ?? null,
     won_reasons_count: patch.won_reasons?.length ?? null,
     won_reason_required: patch.won_reason_required ?? null,
     reabertura: patch.reabertura ?? null,
     // #4076: a janela (ou `0`, o desligamento) — decisão de quem opera, e o efeito dela é reabrir
     // card existente, então fica registrado.
     reabrir_perdido_dias: patch.reabrir_perdido_dias ?? null,
+    // A16: devolver a conversa ao automático quando o cliente volta (retomada).
+    retomada_devolver_conversa: patch.retomada?.devolver_conversa ?? null,
     entrada_do_inbox_ativa: patch.entrada_do_inbox?.ativa ?? null,
     // #2995: quantos cards o quadro deixa de mostrar é decisão de quem opera — a auditoria
     // registra o número (ou `0`, o desligamento).
@@ -66,6 +71,11 @@ export function mesclarConfig(
   const settings: Record<string, unknown> = { ...(settingsAtuais ?? {}) };
   if (patch.fields !== undefined) settings.fields = patch.fields;
   if (patch.lost_reasons !== undefined) settings.lost_reasons = patch.lost_reasons;
+  // #4437 — as categorias PRÓPRIAS do funil. A chave é gravada como veio, inclusive a lista VAZIA:
+  // `[]` é "escondi todas", e pular o vazio faria a de fábrica voltar na próxima abertura.
+  if (patch.lost_reason_categories !== undefined) {
+    settings.lost_reason_categories = patch.lost_reason_categories;
+  }
   if (patch.won_reasons !== undefined) settings.won_reasons = patch.won_reasons;
   if (patch.won_reason_required !== undefined) {
     settings.won_reason_required = patch.won_reason_required;
@@ -79,6 +89,9 @@ export function mesclarConfig(
   if (patch.reabrir_perdido_dias !== undefined) {
     settings.reabrir_perdido_dias = patch.reabrir_perdido_dias;
   }
+  // A16 — o cliente que volta: o bloco inteiro, para desligar gravar `false` em vez de deixar a
+  // escolha antiga valendo.
+  if (patch.retomada !== undefined) settings.retomada = patch.retomada;
   // A entrada do Inbox (issue #3011): a ETAPA em que a conversa nova vira card neste funil. Grava o
   // bloco inteiro, e não campo a campo, porque `ativa` e `stage_id` são uma decisão só — desligar
   // sem perder a etapa escolhida é o que a tela precisa poder fazer.

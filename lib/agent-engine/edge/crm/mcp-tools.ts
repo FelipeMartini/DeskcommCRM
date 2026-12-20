@@ -38,6 +38,7 @@ import type { Logger } from '../../obs/logger';
 import type { CrmEdgeConfig } from './mcp-client';
 import type { PublishedAgentConfig } from '../../agent/agent-config';
 import type { EfeitoDasEscrituras } from '@/lib/ai/runtime/efeito-das-escritas';
+import type { CustomFieldDef } from '@/lib/schemas/settings';
 
 /**
  * Tools do catálogo que jamais entram num turno do engine (ver doc acima).
@@ -65,6 +66,13 @@ export interface McpTurnTools {
   cobertasPelaNativa: string[];
   /** revoga o token efêmero — chamar no fim do turno (caminho feliz). */
   cleanup: () => Promise<void>;
+  /**
+   * Nomes, em `tools`, das remotas do servidor MCP externo montadas como
+   * LEITURA — quem decide é `definirFerramentasRemotas`, e a ponte só anota o
+   * que montou. O turno registra o resultado delas como evidência da
+   * conferência de promessa.
+   */
+  leiturasRemotas: ReadonlySet<string>;
 }
 
 /**
@@ -112,6 +120,15 @@ export async function buildMcpTurnTools(
      * chamador antigo): nada sai, o comportamento de antes.
      */
     nativasDoTurno?: readonly string[];
+    /** Ver `remotasSoLeitura` em `pickToolsFromMcp` (a mão do Operador no assistido). */
+    remotasSoLeitura?: boolean;
+    /**
+     * Os campos que o dono do funil marcou "A IA preenche este campo" (#5317),
+     * já carregados pelo turno (`carregarCamposDaFichaDoTurno`). Ausente =
+     * opção desligada neste turno — esta borda não carrega nada; vazio também
+     * desliga e nada muda.
+     */
+    camposDaFicha?: readonly CustomFieldDef[];
   },
 ): Promise<McpTurnTools | null> {
   const callbackFiltered = filtrarToolsComCallbackDesabilitado(
@@ -158,6 +175,7 @@ export async function buildMcpTurnTools(
   const claim = originJob ? claimOfJob(originJob) : undefined;
   const ctx: McpContext = {
     sourceJobId: ids.jobId,
+    ...(ids.conversationId && !options?.readOnly ? { conversaDoTurno: ids.conversationId } : {}),
     ...(originJob?.id === ids.jobId && boundary && claim
       ? { meetingBooking: { sourceJobId: originJob.id, claim, boundary } }
       : {}),
@@ -171,6 +189,9 @@ export async function buildMcpTurnTools(
       agent_id: agentConfig.agentId,
       role: 'ai_operator',
       api_token_id: ephemeral.id,
+      // Doc 301 = B: no assistido, o que a IA mexe vai marcado no evento, e o
+      // motor de automação segura as ações que falam com o cliente.
+      ...(agentConfig.operationMode === 'assisted' ? { operation_mode: 'assisted' as const } : {}),
     },
     apiTokenId: ephemeral.id,
     requestId: ids.jobId,
@@ -225,6 +246,7 @@ export async function buildMcpTurnTools(
     },
   );
 
+  const leiturasRemotas = new Set<string>();
   const tools = pickToolsFromMcp({
     supabase: cfg.supabase,
     ctx,
@@ -239,17 +261,27 @@ export async function buildMcpTurnTools(
     // por isso TODA escrita de lead era recusada — com a capacidade ligada na
     // tela e o card parado. Quem passava era só o dispatcher antigo.
     pipelineIds: agentConfig.pipelineIds,
+    // #5317 — a OPÇÃO por funil. Carregada depois do escopo porque a leitura é
+    // por funil: campo marcado num funil que o agente NÃO opera não entra no
+    // conjunto nem no prompt.
+    // O chamador carrega com o `pool` dele (`carregarCamposDaFichaDoTurno`):
+    // esta borda só tem o client admin e não deve ganhar uma segunda régua de
+    // leitura. Ausente = opção desligada neste turno.
+    ...(options?.camposDaFicha ? { camposQueAIAPreenche: options.camposDaFicha } : {}),
     modulosLigados: await modulosLigados(cfg.supabase),
     capacidadesLigadas: await capacidadesDaOrganizacao(cfg.supabase, ids.organizationId),
     ...(ids.contactId ? { contatoDoTurno: ids.contactId } : {}),
     ...(servidorExterno ? { servidorMcpExterno: servidorExterno } : {}),
     ...(servidoresDoAgente.length > 0 ? { servidoresDoAgente } : {}),
     ...(options?.efeitos ? { efeitos: options.efeitos } : {}),
+    ...(options?.remotasSoLeitura ? { remotasSoLeitura: true } : {}),
+    leiturasRemotas,
   });
 
   return {
     tools,
     toolIds: Object.keys(tools),
+    leiturasRemotas,
     cobertasPelaNativa: cobertas,
     // ponytail: revoke só no caminho feliz — em crash do turno o token expira
     // pelo TTL curto do mint (mesmo tradeoff aceito pelo runtime nativo no grace).

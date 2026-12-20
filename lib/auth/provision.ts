@@ -2,7 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit } from "@/lib/audit";
+import { atribuirIndicacao } from "@/lib/cobranca/indicacao";
+import { lerIntencaoDoCadastro } from "@/lib/cobranca/contratacao";
 import { invalidarUsuario } from "@/lib/auth/cache-curto";
+import { moduloLigado } from "@/lib/instalacao/modulos";
+import { logger } from "@/lib/logger";
 import {
   CHAVE_FUSO_DO_CADASTRO,
   CHAVE_IDIOMA_DO_CADASTRO,
@@ -112,6 +116,17 @@ export async function ensureTenantForUser(
     user.email?.split("@")[0] ||
     "Minha empresa";
   const base = slugify(orgName);
+  // Só um recibo assinado do servidor pode reservar o UUID da primeira empresa.
+  // Metadata editável sozinha conserva o provisionamento nativo sem auto-checkout.
+  const planoDoCadastro = user.user_metadata?.cobranca_plan_id;
+  // Leitura que falha não derruba o cadastro: a empresa nasce sem o UUID
+  // reservado, e a pessoa continua o pagamento pelo caminho manual.
+  const intencao = typeof planoDoCadastro === "string"
+    ? await lerIntencaoDoCadastro(admin, user.id, planoDoCadastro).catch((e: unknown) => {
+      logger.warn("signup_provisioning.intencao_indisponivel", { userId: user.id, erro: e instanceof Error ? e.message : "desconhecido" });
+      return null;
+    })
+    : null;
 
   // Idioma, fuso e moeda de quem está chegando. Em `pt-BR` o perfil é só
   // `{ locale: "pt-BR" }`, o mesmo valor do default da coluna: a empresa
@@ -133,11 +148,13 @@ export async function ensureTenantForUser(
   // confirmado 2x em paralelo (pior caso: org duplicada órfã). Advisory lock
   // por user_id se isso aparecer na prática.
   let org: { id: string; slug: string } | null = null;
+  let idReservado = intencao?.organization_id ?? null;
   for (let attempt = 0; attempt < 3 && !org; attempt++) {
     const slug = attempt === 0 ? base : `${base}-${Math.random().toString(36).slice(2, 6)}`;
     const { data, error } = await admin
       .from("organizations")
       .insert({
+        ...(idReservado ? { id: idReservado } : {}),
         slug,
         display_name: orgName,
         legal_name: orgName,
@@ -152,6 +169,15 @@ export async function ensureTenantForUser(
       org = data;
     } else if (error && error.code !== "23505") {
       throw new Error(`signup provisioning: org insert failed: ${error.message}`);
+    } else if (idReservado) {
+      // O 23505 pode ser do UUID reservado, não do slug: a mesma intenção já
+      // criou esta empresa (vínculo que falhou depois, ou confirmação clicada
+      // duas vezes). Repetir o mesmo id esgotaria as tentativas.
+      const reservada = await empresaDoIdReservado(admin, idReservado, user.id);
+      if (reservada.tipo === "ja_vinculada") return { provisioned: false, organizationId: idReservado };
+      if (reservada.tipo === "adotar") org = reservada.org;
+      else if (reservada.tipo === "de_outro") idReservado = null;
+      // "livre": a colisão foi do slug; a próxima tentativa troca o slug e mantém o id.
     }
   }
   if (!org) throw new Error("signup provisioning: slug exhausted after 3 attempts");
@@ -170,6 +196,39 @@ export async function ensureTenantForUser(
   // "sem organização" (a tela de cadastro já chamou `loadAuthUser` antes).
   invalidarUsuario(user.id);
 
+  // ── A INDICAÇÃO (#5618) ────────────────────────────────────────────────
+  // O cadastro que chegou por um link de indicação nasce ligado a quem indicou:
+  // o código veio no `user_metadata` (`app/actions/auth/signUp.ts`) e a
+  // atribuição é gravada em `organizations.settings.indicacao`. Falha aqui
+  // NUNCA derruba o cadastro — a empresa já existe e a pessoa já é admin dela;
+  // o que se perde é a comissão, não a conta.
+  const codigoDoLink = user.user_metadata?.indicacao_codigo;
+  // A atribuição é base de comissão: a que foi GRAVADA agora entra no audit do cadastro.
+  let indicacaoGravada: { indicador_organization_id: string } | null = null;
+  if (typeof codigoDoLink === "string" && codigoDoLink.trim() !== "") {
+    try {
+      // O programa de indicação faz parte da cobrança: com o módulo desligado
+      // a empresa nasce sem atribuição. `moduloLigado` falha FECHADO — leitura
+      // que não responde não inventa comissão.
+      if (await moduloLigado(admin, "cobranca")) {
+        const atribuicao = await atribuirIndicacao(admin, { codigo: codigoDoLink, organizacaoId: org.id });
+        if (atribuicao.ok && !atribuicao.mantida) {
+          indicacaoGravada = { indicador_organization_id: atribuicao.indicador.id };
+        } else if (!atribuicao.ok) {
+          logger.warn("signup_provisioning.indicacao_recusada", {
+            organizationId: org.id,
+            motivo: atribuicao.motivo,
+          });
+        }
+      }
+    } catch (e) {
+      logger.warn("signup_provisioning.indicacao_indisponivel", {
+        organizationId: org.id,
+        erro: e instanceof Error ? e.message : "desconhecido",
+      });
+    }
+  }
+
   void audit({
     action:
       options.source === "recovery" ? "tenant.created_by_recovery" : "tenant.created_by_signup",
@@ -178,10 +237,49 @@ export async function ensureTenantForUser(
     resourceType: "organization",
     resourceId: org.id,
     bypassedRls: true,
-    metadata: { slug: org.slug, ...perfil },
+    metadata: { slug: org.slug, ...perfil, ...(indicacaoGravada ? { indicacao: indicacaoGravada } : {}) },
   });
 
   return { provisioned: true, organizationId: org.id };
+}
+
+type EmpresaDoIdReservado =
+  | { tipo: "livre" }
+  | { tipo: "adotar"; org: { id: string; slug: string } }
+  | { tipo: "ja_vinculada" }
+  | { tipo: "de_outro" };
+
+/**
+ * Quem ocupa o UUID que a intenção assinada reservou. Só a empresa criada por
+ * ESTA pessoa e sem ninguém mais vinculado é retomada; qualquer outro dono faz
+ * o provisionamento seguir sem o id reservado.
+ */
+async function empresaDoIdReservado(
+  admin: ReturnType<typeof createAdminClient>,
+  id: string,
+  userId: string,
+): Promise<EmpresaDoIdReservado> {
+  const { data: org, error } = await admin
+    .from("organizations")
+    .select("id, slug, created_by")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw new Error(`signup provisioning: leitura da empresa reservada falhou: ${error.message}`);
+  if (!org) return { tipo: "livre" };
+  if (org.created_by !== userId) return { tipo: "de_outro" };
+
+  const { data: vinculos, error: erroVinculos } = await admin
+    .from("user_organizations")
+    .select("user_id, revoked_at")
+    .eq("organization_id", id);
+  if (erroVinculos) {
+    throw new Error(`signup provisioning: leitura dos vínculos da empresa reservada falhou: ${erroVinculos.message}`);
+  }
+  const lista = vinculos ?? [];
+  if (lista.length === 0) return { tipo: "adotar", org: { id: org.id, slug: org.slug } };
+  const [unico] = lista;
+  if (lista.length === 1 && unico?.user_id === userId && unico.revoked_at === null) return { tipo: "ja_vinculada" };
+  return { tipo: "de_outro" };
 }
 
 type ExternalProvisionInput = {

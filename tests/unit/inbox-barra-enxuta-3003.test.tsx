@@ -152,6 +152,7 @@ const ACOES = [
   { id: "btn-videochamada", rotulo: "Vídeo" },
   { id: "convidar-participante", rotulo: "Convidar" },
   { id: "pausar-o-automatico", rotulo: "Pausar o automático" },
+  { id: "ia-com-o-dono", rotulo: "IA com o dono" },
   { id: "acao-lembrar", rotulo: "Lembrar" },
   { id: "acao-arquivar", rotulo: "Arquivar" },
   { id: "marcar-pessoal", rotulo: "Marcar como pessoal" },
@@ -218,6 +219,7 @@ const MINHA_TRAVADA: Cenario = {
     "acao-reservar-servico",
     "btn-videochamada",
     "convidar-participante",
+    "ia-com-o-dono",
     "acao-lembrar",
     "acao-arquivar",
     "marcar-pessoal",
@@ -250,6 +252,41 @@ const COM_DONO_AUTO_DE_PE: Cenario = {
     "btn-videochamada",
     "convidar-participante",
     "pausar-o-automatico",
+    "ia-com-o-dono",
+    "acao-lembrar",
+    "acao-arquivar",
+    "marcar-pessoal",
+  ],
+};
+
+/**
+ * A conversa de outra pessoa, como o banco a guarda: `claimed`, com o
+ * automático calado pela própria posse. "Assumir" precisa estar à vista — é o
+ * único caminho para quem clica pegá-la para si ("Transferir para…" não lista
+ * quem clica).
+ */
+const ASSUMIDA_POR_OUTRA_PESSOA: Cenario = {
+  nome: "assumida por outra pessoa (status claimed) — Assumir continua à vista",
+  conversa: {
+    status: "claimed",
+    assigned_to_user_id: "u2",
+    assignee_kind: "user",
+    bot_silenced_until: "infinity",
+  },
+  visiveis: [
+    "buscar-na-conversa",
+    "acao-assumir",
+    "devolver-ao-automatico",
+    "acao-transferir",
+    "acao-fechar",
+  ],
+  noMenu: [
+    "acao-ver-contato",
+    "acao-chamar",
+    "acao-reservar-servico",
+    "btn-videochamada",
+    "convidar-participante",
+    "ia-com-o-dono",
     "acao-lembrar",
     "acao-arquivar",
     "marcar-pessoal",
@@ -272,7 +309,7 @@ const PESSOAL: Cenario = {
   ],
 };
 
-const CENARIOS = [FILA, MINHA_TRAVADA, COM_DONO_AUTO_DE_PE, ENCERRADA, PESSOAL];
+const CENARIOS = [FILA, MINHA_TRAVADA, COM_DONO_AUTO_DE_PE, ASSUMIDA_POR_OUTRA_PESSOA, ENCERRADA, PESSOAL];
 
 function montar(cenario: Cenario, abrirMenu = true) {
   // `activeOrg` existe porque `ReservarServicoNaConversa` exige papel de

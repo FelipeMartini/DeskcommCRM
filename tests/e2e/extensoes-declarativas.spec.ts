@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
 
 import {
+  esperarARevelacaoNasCargas,
   expect as expectBase,
   test,
   type Browser,
@@ -165,6 +166,7 @@ async function paginaAutenticada(
   observacoes: ObservacoesBrowser,
 ): Promise<Page> {
   const contexto = await browser.newContext();
+  contexto.on("page", esperarARevelacaoNasCargas);
   contextosExtras.push(contexto);
   const page = await contexto.newPage();
   observarErros(page, rotulo, observacoes);
@@ -1055,7 +1057,7 @@ test("pacote pós-build atravessa catálogo, tenants, guia e Tarefas com recuper
     await auditPage.keyboard.press("Escape");
     await expect(filtroTenants).toHaveAttribute("aria-expanded", "false");
 
-    const filtroActions = auditPage.getByRole("button", { name: "Actions", exact: true });
+    const filtroActions = auditPage.getByRole("button", { name: "Ações", exact: true });
     await filtroActions.click();
     await expect(filtroActions).toHaveAttribute("aria-expanded", "true");
     const dialogoActions = auditPage.getByRole("dialog");

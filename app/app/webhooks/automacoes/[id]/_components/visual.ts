@@ -1,17 +1,20 @@
 import type { ComponentType } from "react";
 
 import {
+  Archive,
   Bell,
   Brain,
   CalendarCheck,
   EnvelopeSimple,
   FlowArrow,
   Funnel,
+  InstagramLogo,
   Kanban,
   ListChecks,
   PaperPlaneTilt,
   Play,
   Signpost,
+  Smiley,
   Sparkle,
   Tag,
   UserCircle,
@@ -53,6 +56,8 @@ export const VISUAL_DA_ACAO: Record<ActionType, VisualDaCaixa> = {
   send_email: { icon: EnvelopeSimple, paleta: "Enviar e-mail", ...SUCESSO },
   send_ai_message: { icon: Sparkle, paleta: "Mensagem pela IA", ...ACCENT_SOLIDO },
   add_tag: { icon: Tag, paleta: "Adicionar tag", ...ACCENT },
+  // A mesma etiqueta, na cor de AVISO: a caixa apaga em vez de acrescentar.
+  remove_tag: { icon: Tag, paleta: "Tirar tag", ...AVISO },
   assign_owner: { icon: UserCircle, paleta: "Atribuir atendente", ...INFO },
   call_webhook: { icon: WebhooksLogo, paleta: "Avisar outro sistema", ...ACCENT },
   start_message_flow: { icon: FlowArrow, paleta: "Iniciar follow-up", ...SUCESSO },
@@ -72,6 +77,18 @@ export const VISUAL_DA_ACAO: Record<ActionType, VisualDaCaixa> = {
   // aponta para onde a conversa vai, e INFO porque é escrita no card (como
   // atribuir e mover de etapa), não mensagem.
   define_sector: { icon: Signpost, paleta: "Setor da conversa", ...INFO },
+  // A caixa que PERGUNTA ao cliente: Smiley porque é satisfação, SUCESSO porque envia
+  // (como as vizinhas de mensagem).
+  request_satisfaction: { icon: Smiley, paleta: "Pedir nota", ...SUCESSO },
+  // #5619 — a caixa que GUARDA em vez de falar: Archive, e AVISO porque o
+  // gesto tira a conversa da frente (a família do "Tarefa interna", não a das
+  // mensagens).
+  archive_conversation: { icon: Archive, paleta: "Arquivar conversa", ...AVISO },
+  // #5932 — a caixa que fala no PRIVADO do Instagram. Fica fora da paleta
+  // nesta entrega: `acaoOferecida` exige o gatilho de comentário, e o canvas
+  // ainda não tem o recorte de posts/palavras — a ação entra na lista e na
+  // regra já salva, não como opção nova do desenho.
+  reply_private_comment: { icon: InstagramLogo, paleta: "Responder no privado", ...SUCESSO },
 };
 
 /** A ordem da paleta: a mesma do seletor "Adicionar ação" do editor de hoje. */

@@ -8,6 +8,7 @@
  * Postgres function (defense in depth).
  */
 import { z } from "zod";
+import { normalizarTags, TAMANHO_MAXIMO_DA_TAG } from "@/lib/contacts/tag-normalizada";
 import { ehToolIdRemoto } from "@/lib/mcp/servidor-externo/ids";
 import { ESCOLHAS_NO_ENVIO } from "@/lib/agenda/escolha-no-envio";
 import { VALID_TOOL_IDS } from "@/lib/mcp/tools/catalog";
@@ -25,6 +26,17 @@ export const PROVIDERS = IDS_DE_PROVEDOR;
 export type Provider = (typeof PROVIDERS)[number];
 
 const UUID = z.string().uuid();
+const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+/**
+ * Horário próprio de um dia da semana dentro de `horario_por_dia` (#6313).
+ * `end <= start` é válido: a janela termina no dia seguinte e pertence ao dia
+ * em que começa (`00:00–00:00` = dia inteiro).
+ */
+const horarioDoDiaSchema = z.object({
+  start: z.string().regex(HHMM),
+  end: z.string().regex(HHMM),
+});
 
 const triggerConfigSchema = z
   .object({
@@ -40,10 +52,29 @@ const triggerConfigSchema = z
             start: z.string(),
             end: z.string(),
             weekdays: z.array(z.number().int().min(0).max(6)),
+            // Horário próprio por dia da semana (#6313), opcional. Sem esta
+            // linha o Zod DESCARTA a chave ao salvar (o objeto de schema faz
+            // strip), e a grade de 7 dias nunca chegaria ao motor. Chave = dia
+            // 0–6; dia ausente usa `start`/`end`. A leitura que falha aberta
+            // (formato torto = sem janela) mora em `janela-de-atendimento.ts`.
+            horario_por_dia: z
+              .record(z.string().regex(/^[0-6]$/), horarioDoDiaSchema)
+              .nullable()
+              .optional(),
             // Aviso de fora do horário (#1926). Sem esta linha o Zod descarta o
             // campo ao salvar e o aviso nunca liga pela tela. O teto é o mesmo
             // de TAMANHO_MAXIMO_DO_TEXTO em aviso-fora-do-horario.ts.
             notice: z.string().max(1000).nullable().optional(),
+            // Aviso PRÓPRIO de feriado nacional (#3877). Opcional e com o mesmo
+            // teto: sem esta linha o Zod DESCARTA a chave ao salvar (objeto de
+            // schema com strip, como o `notice`) e o texto de feriado nunca
+            // chegaria ao aviso.
+            notice_feriado: z.string().max(1000).nullable().optional(),
+            // "Não atender em feriado nacional" (#3877, doc 316 A). DESLIGADA de
+            // fábrica: ausente vale `false` na leitura (`lerFechadoEmFeriadoNacional`).
+            // Sem esta linha o Zod descarta a chave ao salvar e a chave da tela
+            // nunca chegaria ao turno.
+            fechado_em_feriado_nacional: z.boolean().optional(),
           })
           .nullable()
           .optional()
@@ -78,12 +109,21 @@ const triggerConfigSchema = z
         exclude_sources: [],
       }),
     concurrency: z.enum(["one_per_conversation", "one_per_contact"]).default("one_per_conversation"),
+    // Retomar ao devolver: quando a equipe devolve o atendimento ao automático
+    // e a última fala é dela, o agente continua NA HORA, sem esperar o cliente
+    // escrever (lib/escalacao/retomada-ao-devolver.ts). Opcional e sem default
+    // de propósito: versão antiga sem o campo lê como desligado, e salvar uma
+    // versão não grava a chave em quem nunca mexeu.
+    resume_on_handback: z.boolean().optional(),
+    // Áudio do cliente para a IA sem mensagem (`agent/pausa-por-audio.ts`).
+    pausar_em_audio: z.boolean().optional(),
+    // Reação do cliente à última mensagem do agente abre um turno com corpo
+    // sintético (#6519). Opcional e sem default: ausente = desligada.
+    reacao_abre_turno: z.boolean().optional(),
   })
   .strict();
 
 export type TriggerConfig = z.infer<typeof triggerConfigSchema>;
-
-const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 /**
  * Janela PROATIVA do follow-up. O fuso não é configurável aqui: quem executa
@@ -255,7 +295,14 @@ const versionShapeSchema = z
     // doutrina de `operator_enabled` logo abaixo: feature que gasta dinheiro
     // não se liga por acidente.
     voz_enabled: z.boolean().default(false),
-    voz_quando: z.enum(["nunca", "espelhar", "sempre"]).default("espelhar"),
+    // `quando_pede` (#4345) é o quarto comportamento: espelhar o áudio do
+    // cliente OU falar quando ele pedir por escrito / avisar que não lê.
+    // `agente_decide` (#4228) é o quinto: a voz fica pronta no turno e o
+    // modelo escolhe, envio a envio, com `falar: true` no `send_message` —
+    // o áudio do cliente continua espelhado. Os valores antigos continuam com
+    // o mesmo significado, e o default segue `espelhar`, então nenhuma versão
+    // existente muda de comportamento.
+    voz_quando: z.enum(["nunca", "espelhar", "sempre", "quando_pede", "agente_decide"]).default("espelhar"),
     operator_enabled: z.boolean().default(false),
     // `.nullable()` e não opcional: null é o valor que SIGNIFICA "herda o modelo
     // do Conversador". Omitir seria indistinguível de "ainda não decidi".
@@ -373,17 +420,58 @@ export const agentMcpPatchSchema = z
 
 export const publishSchema = z.object({ version_id: UUID }).strict();
 
+/**
+ * Limites do histórico do Testar como conversa (#4424).
+ *
+ * O histórico vive só no estado da tela e viaja no corpo do POST — não há
+ * tabela nova. Os números são os mesmos dos dois lados: o painel recorta a
+ * conversa para caber neles e esta rota RECUSA (400, com frase legível) o
+ * corpo que passar. Sem teto, cada turno reenviaria a conversa inteira e o
+ * custo por disparo cresceria sem limite.
+ *
+ * Depois deste recorte, o motor aplica ainda a janela da versão
+ * (`history_message_window`, default 20, e `history_token_window`, default
+ * 8.000 — ver `lib/agent-engine/agent/sandbox.ts`). Ou seja: 30 mensagens é o
+ * teto do TRANSPORTE; o que chega ao modelo é o menor dos dois.
+ */
+export const LIMITE_DO_HISTORICO_EM_MENSAGENS = 30;
+export const LIMITE_DO_HISTORICO_EM_CARACTERES = 20_000;
+
+/** Uma mensagem anterior do teste — o cliente digitou ou a IA respondeu. */
+export const testeHistoryMessageSchema = z
+  .object({
+    direction: z.enum(["inbound", "outbound"]),
+    body: z.string().trim().min(1).max(4000),
+  })
+  .strict();
+
 export const testRunSchema = z
   .object({
     sample_message: z.string().trim().min(1).max(4000),
+    contact_id: UUID.optional(),
+    history: z
+      .array(testeHistoryMessageSchema)
+      .max(LIMITE_DO_HISTORICO_EM_MENSAGENS)
+      .optional(),
     sample_contact: z
       .object({
         name: z.string().trim().min(1).max(120).optional(),
         phone: z.string().trim().min(3).max(40).optional(),
       })
       .optional(),
+    // Etiquetas da conversa SIMULADA (spec 27, fatia 3): é o que deixa o Testar provar que a
+    // skill entra pela etiqueta. Mesma normalização do CRM; até 20. Ausente = nenhuma.
+    sample_tags: z
+      .array(z.string().max(TAMANHO_MAXIMO_DA_TAG))
+      .max(20)
+      .transform((tags) => normalizarTags(tags))
+      .optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ contact_id, sample_contact }) => !contact_id || !sample_contact, {
+    path: ["sample_contact"],
+    message: "Escolha um contato cadastrado ou simulado.",
+  });
 
 export const runsListQuerySchema = z
   .object({

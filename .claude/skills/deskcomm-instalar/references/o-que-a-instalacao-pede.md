@@ -36,11 +36,11 @@ projeto** e preenche as quatro sozinho (`hostgator-setup-kit/supabase-provision.
 | `OMNIROUTER_BASE_URL`, `OMNIROUTER_API_KEY`, `OMNIROUTER_PARA_TODAS` (roteador de IA da instalação) | o instalador **não pergunta**. Quem opera um OmniRouter grava o endereço e a chave em Admin › Configuração › Credenciais (o `.env` é só o piso) e escolhe, **por organização**, em Admin › Organizações › Inteligência Artificial & OmniRouter, se ela herda a conexão, usa chave individual ou recusa. A chave própria da organização vale antes dele; ele só serve o provedor `anthropic` |
 | `OPENAI_API_KEY` extra (quando a IA não é OpenAI) | o agente **não ouve áudio** nem indexa/consulta a base de conhecimento até alguém cadastrar a chave da OpenAI em IA › Credenciais (não precisa mexer no `.env`) |
 | `APP_NAME` (padrão `DeskcommCRM`) | é a **semente** do nome; depois muda em Configurações › Marca |
-| `APP_LOCALE` (1 = Português, 2 = Español) | grava o idioma da organização |
+| `APP_LOCALE` (1 = Português, 2 = Español, 3 = English, 4 = Français) | grava o idioma da organização — também aceita o código (`pt-BR`, `es`, `en`, `fr`) |
 | `APP_ACCENT_HEX` (ex. `#7a5cd6`) | a cor do produto (verde) na tela e nos e-mails |
 | `SUPPORT_EMAIL` | a tela de "conta suspensa" fica sem endereço de contato |
 | `RESEND_API_KEY` + `RESEND_FROM_EMAIL` | envio de e-mail **desligado**: o convite mostra o link de aceite na própria tela; o export de LGPD fica pendente. O remetente precisa ser de um domínio **verificado** na Resend, senão toda tentativa falha com mensagem opaca |
-| Telemetria (`s/N`, padrão **não enviar**) | só erros, com CPF/telefone/e-mail redigidos, sem replay. `--yes` → não envia. Copiando o `.env` do exemplo a pergunta não aparece e sai **ligada** (issue #668) — escreva `SENTRY_DSN=off` |
+| Telemetria (`s/N`, padrão **não enviar**) | só erros, com CPF/telefone/e-mail redigidos, sem replay. `--yes` → não envia (`SENTRY_DSN=off`). Para aceitar o Sentry do projeto: `SENTRY_DSN=comunidade` — o campo vazio significa **desligado** (issue #4936) |
 
 ## O que o instalador gera sozinho (não peça)
 
