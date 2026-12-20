@@ -197,6 +197,10 @@ export async function POST(req: NextRequest): Promise<Response> {
         return recusar(409, "state_conflict", "O WhatsApp está fora do ar. Tente mais tarde.");
       }
       if (motivo === "contact_personal") return naoAprovado();
+      // 4xx de propósito: 5xx faz o site repetir o pedido, e este não muda sozinho.
+      if (motivo === "numero_sem_whatsapp" || motivo === "invalid_phone") {
+        return recusar(422, "validation_failed", "Este número não recebe mensagens no WhatsApp.");
+      }
       return recusar(500, "internal_error", "Não foi possível abrir a conversa.");
     }
 

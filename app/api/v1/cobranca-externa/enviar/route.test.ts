@@ -234,6 +234,21 @@ describe("POST /api/v1/cobranca-externa/enviar", () => {
     expect(sendMessageHandler).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["numero_sem_whatsapp", 422],
+    ["invalid_phone", 422],
+    ["session_unavailable", 409],
+    ["contact_personal", 403],
+    ["erro_qualquer", 500],
+  ])("falha ao abrir a conversa (%s) responde %i e não envia", async (motivo, status) => {
+    vi.mocked(openSharedContactConversation).mockRejectedValue(new Error(motivo));
+
+    const res = await POST(pedido(CORPO));
+
+    expect(res.status).toBe(status);
+    expect(sendMessageHandler).not.toHaveBeenCalled();
+  });
+
   it("mensagem que ficaria na fila vira falha, para não sair depois", async () => {
     vi.mocked(sendMessageHandler).mockResolvedValue({ id: "msg-1", status: "queued" } as never);
 
