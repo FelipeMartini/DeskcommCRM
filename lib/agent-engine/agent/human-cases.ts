@@ -19,7 +19,8 @@ import { TIPOS_DE_CASO, type TipoDeCaso } from "@/lib/ai/case-copy";
  * UPDATE + INSERT do(s) evento(s) na MESMA transação — aqui via um único
  * statement (WITH ... INSERT ... SELECT FROM <cte>), que é atômico por natureza
  * e dispensa BEGIN/COMMIT explícito, então funciona tanto com pg.Pool quanto
- * com pg.PoolClient (Queryable).
+ * com pg.PoolClient (Queryable). A exceção é `openCase`, que precisa de uma trava
+ * antes do statement e por isso abre a própria transação.
  *
  * `agent_cases.lead_id` é FK para `crm_leads` (o lead do pipeline do CRM) — uma
  * entidade DIFERENTE do `contact_id`/`leadId` usado no resto do agent-engine (ver
@@ -116,10 +117,34 @@ export async function hasOpenCaseForContact(
 
 export interface CaseAwaitingLead {
   id: string;
+  eventId: string;
+  title: string;
   /** O que o HUMANO pediu ao lead (body do evento need_lead_info mais recente) —
    * NÃO `agent_cases.blocker` (motivo original da IA travar; `markAwaitingLead`
-   * nunca o atualiza — usá-lo aqui daria ao modelo a pergunta ERRADA). */
-  ask: string;
+   * nunca o atualiza — usá-lo aqui daria ao modelo a pergunta ERRADA).
+   * `null` = o pedido é de outro atendimento (`fn_caso_na_fronteira_atual`) e não
+   * vai ao modelo; o caso segue achável para a resposta do cliente ficar nele. */
+  ask: string | null;
+}
+
+/** O sufixo do turno com o caso que espera o cliente. Pedido de outro atendimento não entra no texto. */
+export function blocoDoCasoAguardandoCliente(caso: CaseAwaitingLead | null): string {
+  if (caso === null) return '';
+  if (caso.ask === null) {
+    return (
+      `## Caso aberto de um atendimento anterior deste cliente\n` +
+      `Há um caso aberto (case_id: ${caso.id}), sobre "${caso.title}", que esperava uma informação dele em um atendimento anterior. ` +
+      `Aquele pedido não vale para a conversa de agora: não retome nem cobre nada desse caso. ` +
+      `Só se a mensagem dele trouxer por conta própria informação sobre esse assunto, chame provide_case_update com este case_id e a informação recebida — ` +
+      `NÃO diga que já repassou/avisou o responsável sem chamar a tool.`
+    );
+  }
+  return (
+    `## Caso aguardando resposta deste cliente\n` +
+    `Há um caso aberto (case_id: ${caso.id}) esperando uma informação dele: "${caso.ask}". ` +
+    `Se a mensagem dele responde a isso, chame provide_case_update com este case_id e a informação recebida — ` +
+    `NÃO diga que já repassou/avisou o responsável sem chamar a tool.`
+  );
 }
 
 /**
@@ -136,12 +161,13 @@ export async function getCaseAwaitingLead(
   conversationId: string,
 ): Promise<CaseAwaitingLead | null> {
   const { rows } = await db.query<CaseAwaitingLead>(
-    `select c.id, e.body as ask
+    `select c.id, e.id as "eventId", c.title,
+            case when public.fn_caso_na_fronteira_atual(c.organization_id, c.id) then e.body end as ask
        from agent_cases c
        join lateral (
-         select body from agent_case_events
-          where case_id = c.id and kind = 'human_replied' and human_action = 'need_lead_info'
-          order by created_at desc
+         select id, body from agent_case_events
+          where organization_id = c.organization_id and case_id = c.id and kind = 'human_replied' and human_action = 'need_lead_info'
+          order by created_at desc, id desc
           limit 1
        ) e on true
       where c.organization_id = $1 and c.conversation_id = $2 and c.status = 'awaiting_lead'
@@ -178,14 +204,14 @@ export const FRASE_AO_CLIENTE_EM_PEDIDO_SOBRE_CASO_ABERTO =
  *
  * ## Por que INSTRUÇÃO, e não reenvio do aviso (issue #3097)
  *
- * O autor aceitava as duas saídas. O reenvio do aviso à equipe (opção a) esbarra
- * no MESMO controle de repetição do aviso inicial — a `unique (organization_id,
- * case_id, destino)` de `entregas_de_aviso_de_caso` (migration 0292, replicada
- * aqui no `reivindicaEntrega` de `lib/escalacao/aviso-ao-suporte.ts`). Com a
- * entrega do caso já `enviado`, o reenvio cai em `ja_resolvido:enviado`: nenhuma
- * linha nasce e ninguém é avisado justamente no cenário do relato. Fazer o
- * segundo pedido avisar exigiria OUTRA chave de entrega — coluna nova, decisão
- * do mantenedor, e o próprio goal manda preferir a instrução nesse caso.
+ * O autor aceitava as duas saídas. Quando #3097 foi fechada, o reenvio do aviso à
+ * equipe (opção a) esbarrava na `unique (organization_id, case_id, destino)` de
+ * `entregas_de_aviso_de_caso` (migration 0292): com a entrega já `enviado`, nenhuma
+ * linha nascia. A migration 9240 trocou essa chave por dois índices parciais, um
+ * da abertura e um por `update_event_id`, para o retorno do cliente. A chave
+ * deixou de ser o impedimento: `agent_noted` segue sem aviso porque o que falta
+ * para o segundo pedido avisar é a decisão de produto do #3097, e a instrução
+ * continua sendo a saída vigente.
  *
  * ## O que a instrução faz
  *
@@ -229,11 +255,15 @@ export function recusaDeCasoAberto(): OpenCaseResult {
  * Abre o caso: INSERT agent_cases(status='awaiting_human') + INSERT
  * agent_case_events(kind='opened') em UM statement atômico. A guarda de dedup
  * (não abrir 2º caso pra mesma conversa) mora no `where not exists` do próprio
- * INSERT — sem essa condição haveria corrida entre a checagem e a escrita;
- * aqui checagem e escrita são a MESMA operação. Essa atomicidade check-and-write
- * vale DENTRO do statement; a garantia de não-duplicação entre transações
- * CONCORRENTES vem da serialização per-contact do job_queue
- * (uniq_job_queue_one_running_per_contact), não deste statement sozinho.
+ * INSERT, e só enxerga caso já commitado. Duas aberturas sobrepostas não se
+ * veriam: a fila garante um turno por contato, mas as ferramentas de um mesmo
+ * passo do modelo rodam juntas (dois `open_human_case`, ou um deles e o fail-safe
+ * do `send_message`). Por isso a trava por conversa, pedida num comando ANTES do
+ * INSERT: a foto do INSERT tem de ser tirada com a trava na mão.
+ *
+ * Não é índice único porque duas conversas do mesmo contato, cada uma com o seu
+ * caso aberto, viram uma só quando o nono dígito é corrigido (migration 0198, que
+ * o `update.sh` reaplica): com o índice, a atualização falharia ali.
  */
 export async function openCase(
   db: pg.Pool,
@@ -251,40 +281,57 @@ export async function openCase(
   const source = input.source ?? 'agent';
   const actorKind = source === 'agent' ? 'agent' : 'system';
 
-  const { rows } = await db.query<{ case_id: string }>(
-    `with new_case as (
-       insert into agent_cases
-         (organization_id, conversation_id, agent_id, title, summary, blocker, context_snapshot, source, kind)
-       select $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $11
-        where not exists (
-          select 1 from agent_cases
-           where organization_id = $1 and conversation_id = $2
-             and status = any($9::text[])
-        )
-       returning id
-     )
-     insert into agent_case_events (organization_id, case_id, kind, actor_kind)
-     select $1, id, 'opened', $10
-       from new_case
-     returning case_id`,
-    [
-      ids.tenantId,
-      ids.conversationId,
-      ids.agentId ?? null,
-      input.title,
-      input.summary,
-      input.blocker,
-      JSON.stringify({ ...(input.contextSnapshot ?? {}), ...(currentExecutionBoundary() ? { service_boundary: currentExecutionBoundary() } : {}) }),
-      source,
-      OPEN_STATUSES,
-      actorKind,
-      // O default mora aqui e no banco: se um caminho novo esquecer de passar, a
-      // linha nasce classificada como 'outro' em vez de nula.
-      input.kind ?? 'outro',
-    ],
-  );
+  const client = await db.connect();
+  let erroNaTransacao: Error | undefined;
+  let caseId: string | undefined;
+  try {
+    await client.query('begin');
+    await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      `agent_case:${ids.tenantId}:${ids.conversationId}`,
+    ]);
+    const { rows } = await client.query<{ case_id: string }>(
+      `with new_case as (
+         insert into agent_cases
+           (organization_id, conversation_id, agent_id, title, summary, blocker, context_snapshot, source, kind)
+         select $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $11
+          where not exists (
+            select 1 from agent_cases
+             where organization_id = $1 and conversation_id = $2
+               and status = any($9::text[])
+          )
+         returning id
+       )
+       insert into agent_case_events (organization_id, case_id, kind, actor_kind)
+       select $1, id, 'opened', $10
+         from new_case
+       returning case_id`,
+      [
+        ids.tenantId,
+        ids.conversationId,
+        ids.agentId ?? null,
+        input.title,
+        input.summary,
+        input.blocker,
+        JSON.stringify({ ...(input.contextSnapshot ?? {}), ...(currentExecutionBoundary() ? { service_boundary: currentExecutionBoundary() } : {}) }),
+        source,
+        OPEN_STATUSES,
+        actorKind,
+        // O default mora aqui e no banco: se um caminho novo esquecer de passar, a
+        // linha nasce classificada como 'outro' em vez de nula.
+        input.kind ?? 'outro',
+      ],
+    );
+    await client.query('commit');
+    caseId = rows[0]?.case_id;
+  } catch (err) {
+    erroNaTransacao = err instanceof Error ? err : new Error(String(err));
+    await client.query('rollback').catch(() => undefined);
+    throw err;
+  } finally {
+    // Cliente que falhou no meio da transação é destruído, não devolvido ao pool (#2506).
+    client.release(erroNaTransacao);
+  }
 
-  const caseId = rows[0]?.case_id;
   if (caseId === undefined) {
     // A recusa é uma INSTRUÇÃO (não só um erro): é o texto que o modelo lê no
     // resultado da tool, e é ele que impede a promessa de que a equipe foi
@@ -294,7 +341,9 @@ export async function openCase(
   return { ok: true, caseId };
 }
 
-export type ProvideCaseUpdateResult = { ok: true } | { ok: false; error: { code: string; message: string } };
+export type ProvideCaseUpdateResult =
+  | { ok: true; foraDaFronteira: boolean }
+  | { ok: false; error: { code: string; message: string } };
 
 /**
  * awaiting_lead -> awaiting_human (o lead respondeu o que o humano pediu) +
@@ -309,24 +358,59 @@ export type ProvideCaseUpdateResult = { ok: true } | { ok: false; error: { code:
 export async function provideCaseUpdate(
   db: pg.Pool,
   ids: CaseIds,
-  input: { caseId: string; info: string },
+  input: { caseId: string; info: string; requestEventId?: string; clientMessageId?: string; sourceJobId?: string },
 ): Promise<ProvideCaseUpdateResult> {
-  const { rows } = await db.query<{ case_id: string }>(
-    `with updated as (
-       update agent_cases
+  await guardServiceEffect();
+  // A transição, o fato persistido e a outbox são um único efeito atômico.
+  // O id do pedido vem da fotografia do turno, nunca da saída do modelo.
+  // A fronteira do atendimento não barra esta escrita: ela decide o aviso e o
+  // comando (`fn_ler_retorno_de_caso`), nunca se a resposta do cliente fica no
+  // caso. Com ela vencida (conversa reaberta, próximo passo da demanda mudou), o
+  // caso volta a `awaiting_human` sem aviso, o evento fica marcado para a tela e
+  // o comando da abertura é recusado, porque não é o da última informação; a
+  // equipe responde pela tela do caso.
+  const { rows } = await db.query<{ case_id: string; fora_da_fronteira: boolean }>(
+    `with request as (
+       select id from agent_case_events
+        where organization_id = $1 and case_id = $2
+          and kind = 'human_replied' and human_action = 'need_lead_info'
+        order by created_at desc, id desc limit 1
+     ), updated as (
+       update agent_cases ac
           set status = 'awaiting_human', updated_at = now()
         where organization_id = $1 and id = $2 and status = 'awaiting_lead'
           and conversation_id = $4
+          and exists (select 1 from request where $5::uuid is null or id = $5)
+          and ($6::uuid is null or exists (
+            select 1 from messages m join conversations c on c.organization_id=m.organization_id and c.id=m.conversation_id
+            where m.organization_id=$1 and m.conversation_id=$4 and m.id=$6 and m.direction='inbound'
+              and m.contact_id=c.contact_id and m.service_revision=c.service_revision
+              and ($7::uuid is null or exists(select 1 from job_queue j where j.organization_id=$1
+                and j.contact_id=c.contact_id and j.id=$7 and j.kind='inbound_turn'
+                and j.payload->>'inbound_message_id'=m.id::text))))
         returning id
-     )
-     insert into agent_case_events (organization_id, case_id, kind, actor_kind, body)
-     select $1, id, 'lead_provided', 'lead', $3
-       from updated
-     returning case_id`,
-    [ids.tenantId, input.caseId, input.info, ids.conversationId],
+     ), provided as (
+       insert into agent_case_events (organization_id, case_id, kind, actor_kind, body, metadata)
+       select $1, id, 'lead_provided', 'lead', $3,
+              jsonb_build_object('request_event_id', (select id from request), 'client_message_id', $6::uuid, 'source_job_id', $7::uuid,
+                'fora_da_fronteira', not public.fn_caso_na_fronteira_atual($1, id))
+         from updated returning id, case_id, (metadata->>'fora_da_fronteira')::boolean as fora_da_fronteira
+     ), queued as (
+       insert into event_log (organization_id, event_type, entity_kind, entity_id, payload)
+       select $1, 'ai.case_updated', 'agent_case', p.case_id,
+              jsonb_build_object('case_id', p.case_id, 'case_event_id', p.id,
+                'conversation_id', c.id, 'contact_id', c.contact_id,
+                'config_revision', cfg.updated_at::text)
+         from provided p
+         join conversations c on c.organization_id = $1 and c.id = $4
+         left join config_aviso_de_caso cfg on cfg.organization_id = $1
+       returning entity_id as case_id
+     ) select q.case_id, p.fora_da_fronteira from queued q join provided p on p.case_id = q.case_id`,
+    [ids.tenantId, input.caseId, input.info, ids.conversationId, input.requestEventId ?? null, input.clientMessageId ?? null, input.sourceJobId ?? null],
   );
 
-  if (rows.length === 0) {
+  const registrado = rows[0];
+  if (registrado === undefined) {
     return {
       ok: false,
       error: {
@@ -335,7 +419,7 @@ export async function provideCaseUpdate(
       },
     };
   }
-  return { ok: true };
+  return { ok: true, foraDaFronteira: registrado.fora_da_fronteira };
 }
 
 /**
@@ -460,6 +544,35 @@ export async function registrarNotaDoAgente(
        from agent_cases c
       where c.organization_id = $1 and c.id = $2 and c.status = any($4::text[])`,
     [tenantId, caseId, body, OPEN_STATUSES],
+  );
+  return transitioned(rowCount);
+}
+
+/**
+ * O retorno humano NÃO chegou ao cliente — e a equipe precisa saber (#5336).
+ *
+ * O `case_reply_turn` termina sem enviar quando o atendimento já não é o do
+ * caso. Antes disso só existia `log.info` de worker: a tela do caso continuava
+ * dizendo "respondido" e o cliente, calado. Aqui o motivo vira LINHA NA TIMELINE
+ * do caso (`agent_noted`, ator `system`), que é a superfície que o atendente lê.
+ *
+ * Não reusa `registrarNotaDoAgente`: aquele exige caso ABERTO, e o desfecho mais
+ * comum deste caminho é o caso `resolved` cujo envio não pôde sair.
+ */
+const STATUS_COM_RETORNO_PENDENTE = ['awaiting_human', 'awaiting_lead', 'resolved'] as const;
+
+export async function registrarRetornoNaoEnviado(
+  db: Queryable,
+  tenantId: string,
+  caseId: string,
+  motivo: string,
+): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `insert into agent_case_events (organization_id, case_id, kind, actor_kind, body)
+     select $1::uuid, c.id, 'agent_noted', 'system', $3::text
+       from agent_cases c
+      where c.organization_id = $1 and c.id = $2 and c.status = any($4::text[])`,
+    [tenantId, caseId, `Retorno ao cliente NÃO enviado: ${motivo}`, STATUS_COM_RETORNO_PENDENTE],
   );
   return transitioned(rowCount);
 }

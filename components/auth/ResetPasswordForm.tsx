@@ -5,7 +5,11 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 
 import { useT } from "@/hooks/i18n/useT";
-import { resetPasswordSchema, type ResetPasswordInput } from "@/lib/auth/schemas";
+import {
+  resetPasswordSchema,
+  SENHA_LONGA_DEMAIS,
+  type ResetPasswordInput,
+} from "@/lib/auth/schemas";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -52,8 +56,13 @@ export function ResetPasswordForm() {
         setServerError(t("Sessão de redefinição expirada. Peça um novo link em Recuperar senha."));
       } else if (res.error === "same_password") {
         setServerError(t("A nova senha precisa ser diferente da atual."));
+      } else if (res.error === "password_too_long") {
+        // O GoTrue recusou por tamanho depois do schema: a frase é a mesma do
+        // erro de campo, para a explicação não depender do caminho.
+        setServerError(t(SENHA_LONGA_DEMAIS));
       } else if (res.error === "validation_error") {
-        setServerError(t("Dados inválidos. Confira os campos."));
+        const recusaDaSenha = (res.details?.password as string[] | undefined)?.[0];
+        setServerError(recusaDaSenha ?? t("Dados inválidos. Confira os campos."));
       } else {
         setServerError(t("Não foi possível redefinir a senha. Tente novamente."));
       }
@@ -64,11 +73,11 @@ export function ResetPasswordForm() {
     <form
       method="post"
       onSubmit={handleSubmit(onSubmit)}
-      className="space-y-4"
+      className="space-y-5"
       autoComplete="on"
       noValidate
     >
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <Label htmlFor="password">{t("Nova senha")}</Label>
         <div className="relative">
           <Input
@@ -95,7 +104,7 @@ export function ResetPasswordForm() {
         )}
         <PasswordStrength password={password} />
       </div>
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <Label htmlFor="password_confirm">{t("Confirmar nova senha")}</Label>
         <div className="relative">
           <Input
@@ -127,7 +136,7 @@ export function ResetPasswordForm() {
         )}
       </div>
       {needsMfa && (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="mfa_code">{t("Código de verificação (2 etapas)")}</Label>
           <Input
             id="mfa_code"

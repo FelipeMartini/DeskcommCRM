@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { comIdDaRequisicao } from "@/lib/api/wrappers";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ensureTenantForUser } from "@/lib/auth/provision";
@@ -22,22 +23,22 @@ export async function GET(request: NextRequest) {
   const secret = process.env.DESKCOMM_SSO_SECRET || process.env.SSO_SHARED_SECRET;
   if (!secret) {
     console.error("[SSO] DESKCOMM_SSO_SECRET não está configurado no servidor.");
-    return NextResponse.redirect(
+    return comIdDaRequisicao(NextResponse.redirect(
       new URL("/login?error=sso_unconfigured", env.NEXT_PUBLIC_APP_URL || request.url),
-    );
+    ), request);
   }
 
   if (!token) {
-    return NextResponse.redirect(
+    return comIdDaRequisicao(NextResponse.redirect(
       new URL("/login?error=token_ausente", env.NEXT_PUBLIC_APP_URL || request.url),
-    );
+    ), request);
   }
 
   const payload = validarTokenSSO(token, secret);
   if (!payload) {
-    return NextResponse.redirect(
+    return comIdDaRequisicao(NextResponse.redirect(
       new URL("/login?error=token_invalido_ou_expirado", env.NEXT_PUBLIC_APP_URL || request.url),
-    );
+    ), request);
   }
 
   const admin = createAdminClient();
@@ -72,9 +73,9 @@ export async function GET(request: NextRequest) {
 
   if (linkError || !linkData?.properties?.hashed_token) {
     console.error("[SSO] Erro ao gerar link de autenticação mágica:", linkError?.message);
-    return NextResponse.redirect(
+    return comIdDaRequisicao(NextResponse.redirect(
       new URL("/login?error=sso_falha_gerar_sessao", env.NEXT_PUBLIC_APP_URL || request.url),
-    );
+    ), request);
   }
 
   const tokenHash = linkData.properties.hashed_token;
@@ -104,9 +105,9 @@ export async function GET(request: NextRequest) {
 
   if (verifyError) {
     console.error("[SSO] Erro ao validar OTP do SSO:", verifyError.message);
-    return NextResponse.redirect(
+    return comIdDaRequisicao(NextResponse.redirect(
       new URL("/login?error=sso_falha_verificacao", env.NEXT_PUBLIC_APP_URL || request.url),
-    );
+    ), request);
   }
 
   // 5. Redirecionar para o destino em modo normal ou embutido
@@ -120,5 +121,5 @@ export async function GET(request: NextRequest) {
   // ou `?embedded=true`, em `lib/ui/modo-embutido.ts`). O cookie de 7 dias que
   // existiu aqui escondia a barra lateral em todo acesso direto depois de um uso
   // embutido; navegadores que ainda o guardam o ignoram e ele expira sozinho.
-  return NextResponse.redirect(destinoUrl);
+  return comIdDaRequisicao(NextResponse.redirect(destinoUrl), request);
 }

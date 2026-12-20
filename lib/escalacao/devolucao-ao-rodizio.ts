@@ -68,6 +68,7 @@
  * e exclusão vencida não exclui ninguém. O custo de errar para "não havia marca"
  * é uma devolução a mais; o de errar para "havia" é a conversa presa.
  */
+import { modoProtegeODono } from "@/lib/ai/elegibilidade/ia-com-dono";
 import { PRAZO_MAX_MINUTOS, PRAZO_MIN_MINUTOS } from "@/lib/escalacao/devolucao-automatica";
 
 /**
@@ -101,6 +102,51 @@ export const JANELA_DE_ENTREGA_RECENTE_MINUTOS = 3 * 60;
 
 /** Chave do objeto dentro de `conversations.metadata`. */
 export const CHAVE_DA_DEVOLUCAO_AO_RODIZIO = "devolucao_ao_rodizio";
+
+/**
+ * A RÉGUA DE "RESPOSTA HUMANA" do rodízio (#6123).
+ *
+ * Ainda há cópias privadas das mesmas listas: `SENT_VIA_DE_GENTE` em
+ * `lib/ai/handoff/aviso-ao-lead.ts` e `FORA_DO_ACERVO` em
+ * `lib/messaging/recebidas-a-ler.ts`. Quem mudar uma muda as três.
+ *
+ * A mesma da `fn_conversation_return_to_ai` (9698) e do `when` do gatilho
+ * `trg_mensagem_do_vendedor_e_atividade` (0686): fala de SAÍDA da equipe, sem
+ * reação, sem aviso de sistema e sem histórico importado. O que a 9698 tem a mais
+ * é o envio por token em nome de uma pessoa, que sai com `sent_via = 'system'` e
+ * só `sent_on_behalf_of_user_id` diz que houve gente ali.
+ *
+ * Por que a lista tem `crm`: é o DEFAULT da coluna e a origem das linhas que o
+ * próprio CRM grava em nome da equipe; a 0686 já a conta como fala humana. Sem
+ * ela, a devolução por prazo (9698) e a do rodízio discordariam sobre a mesma
+ * linha — o defeito que esta fatia fecha.
+ */
+export const SENT_VIA_DA_EQUIPE = ["user", "crm", "external_device"] as const;
+
+/**
+ * Tipos que NÃO são fala: reação de emoji e aviso do próprio canal. Reação sai
+ * com `sent_via = 'user'` (é o atendente quem reage) e segurava a conversa;
+ * aviso de sistema sai com `external_device` e fazia o mesmo. Nenhum dos dois é
+ * alguém respondendo ao cliente. A devolução ao automático usa a mesma lista
+ * (#6303): `ultimaMensagem` em retomada-ao-devolver.ts e `runRetomadaAoDevolver`.
+ */
+export const TIPOS_QUE_NAO_SAO_FALA = ["reaction", "system"] as const;
+
+/** Os mesmos tipos no formato do filtro `in` do PostgREST: `(reaction,system)`. */
+export const TIPOS_QUE_NAO_SAO_FALA_FILTRO = `(${TIPOS_QUE_NAO_SAO_FALA.join(",")})`;
+
+/**
+ * O acervo importado (`metadata.historico_importado = 'true'`), no formato do
+ * `or` do PostgREST. A marca está em TODO o histórico trazido depois da entrega
+ * — que é o caso que segurava a conversa: a régua antiga comparava `created_at`,
+ * e o `created_at` de uma linha importada é a hora da IMPORTAÇÃO, não a da
+ * conversa (a original vive em `sent_at`).
+ *
+ * `is null` cobre a linha sem a chave; `neq` sozinho a descartaria, porque
+ * `NULL <> 'true'` não é verdadeiro no SQL.
+ */
+export const FORA_DO_HISTORICO_IMPORTADO =
+  "metadata->>historico_importado.is.null,metadata->>historico_importado.neq.true";
 
 /** Status em que faz sentido devolver — os mesmos das regras irmãs. */
 const STATUS_DEVOLVIVEIS = new Set(["open", "pending", "claimed", "ai_handling"]);
@@ -216,7 +262,7 @@ export function filtrarCandidatosExcluidos<T extends { userId: string }>(
 /**
  * A marca que a devolução grava: mais uma devolução contada, a pessoa fora por
  * 24 h e as exclusões vencidas podadas (senão o metadata cresce para sempre).
- * Devolve o metadata NOVO — quem escreve é o cron, num UPDATE só.
+ * Devolve o metadata NOVO; o cron grava dele só `CHAVE_DA_DEVOLUCAO_AO_RODIZIO`.
  */
 export function registrarDevolucaoAoRodizio(
   metadata: unknown,
@@ -241,10 +287,11 @@ export function registrarDevolucaoAoRodizio(
 }
 
 /**
- * A METADE DAS MENSAGENS. Saiu alguma mensagem de GENTE depois da entrega?
- * `sent_via` `user` é o inbox; `external_device` é o celular — o MESMO par que
- * o handoff técnico já conta (`lib/escalacao/handoff-tecnico.ts`). O aviso do
- * próprio produto sai com `ai` e não conta.
+ * A METADE DAS MENSAGENS. Saiu alguma resposta de GENTE depois da entrega?
+ * Quem conta é a régua de `SENT_VIA_DA_EQUIPE` + envio em nome de uma pessoa,
+ * sem reação/sistema/histórico importado (#6123) — a MESMA da 9698 no SQL, que
+ * é a camada que decide sob o lock. O aviso do próprio produto sai com `ai` e
+ * não conta.
  *
  * Falha de leitura chega aqui como "respondeu" (string ilegível): errar para
  * "houve resposta" mantém a conversa com a pessoa, que é o estado de antes
@@ -270,6 +317,7 @@ export interface Selecao {
 export type MotivoDeNaoDevolver =
   | "sem_prazo"
   | "status_nao_devolvivel"
+  | "ia_com_dono"
   | "sem_dono"
   | "ciclos_esgotados"
   | "ultimo_evento_nao_e_rodizio"
@@ -291,6 +339,14 @@ export function avaliarEntregaAoRodizio(
   const minutos = sel.prazoPorOrg.get(c.organization_id);
   if (minutos === undefined) return { candidata: false, motivo: "sem_prazo" };
   if (!STATUS_DEVOLVIVEIS.has(c.status ?? "")) return { candidata: false, motivo: "status_nao_devolvivel" };
+  // #3967: no modo "IA com o dono" a IA responde SEM soltar o dono, então
+  // "ninguém respondeu" nunca é abandono — é o desenho. Devolver ao rodízio
+  // aqui entregaria a conversa a OUTRA pessoa, que é exatamente o que o modo
+  // existe para impedir. A ausência de resposta humana é o gatilho legítimo
+  // fora do modo; dentro dele, não.
+  if (modoProtegeODono({ metadata: c.metadata, assignedToUserId: c.assigned_to_user_id })) {
+    return { candidata: false, motivo: "ia_com_dono" };
+  }
   // Sem dono não há entrega para desfazer: a devolução já aconteceu, ou a
   // conversa nunca foi do rodízio. Nos dois casos não há nada a fazer.
   if (c.assigned_to_user_id === null) return { candidata: false, motivo: "sem_dono" };

@@ -29,10 +29,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkRateLimit } from "@/lib/ai/dispatcher/rate-limit";
 import { audit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth/require-role";
+import { loadAuthUser } from "@/lib/auth/server";
 import { McpAuthError, validateBearerToken } from "@/lib/mcp/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: vi.fn() }));
+vi.mock("@/lib/auth/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/server")>()),
+  loadAuthUser: vi.fn(async () => null),
+}));
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => ({ sessao: true })) }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn(async () => undefined) }));
@@ -126,6 +131,8 @@ interface Porta {
   escopo: "config:read" | "config:write";
   /** Corpo que passa da auth e é recusado por validação — nunca grava nada. */
   corpo?: unknown;
+  /** A rota lê a sessão por `loadAuthUser`, não por `requireRole` (caminho do projeto oficial). */
+  sessaoPeloCarregador?: true;
 }
 
 const PORTAS: Porta[] = [
@@ -162,6 +169,7 @@ const PORTAS: Porta[] = [
     caminho: "/api/v1/ai/knowledge/sources",
     params: {},
     escopo: "config:read",
+    sessaoPeloCarregador: true,
   },
   {
     nome: "fontes de conhecimento (POST)",
@@ -178,7 +186,8 @@ const PORTAS: Porta[] = [
     metodo: "POST",
     caminho: "/api/v1/ai/knowledge/busca",
     params: {},
-    escopo: "config:read",
+    // POST com gasto de embedding: o oficial pede o escopo de escrita.
+    escopo: "config:write",
     corpo: {},
   },
   {
@@ -370,11 +379,12 @@ describe("recusa o que não é o escopo e o papel da porta", () => {
 });
 
 describe("sem Authorization, a sessão de sempre", () => {
-  it.each(PORTAS)("$nome: requireRole decide (401 sem sessão)", async (porta) => {
+  it.each(PORTAS)("$nome: a sessão decide (401 sem sessão)", async (porta) => {
     const res = await chamar(porta, { bearer: false });
 
     expect(res.status).toBe(401);
-    expect(requireRole).toHaveBeenCalledTimes(1);
+    expect(requireRole).toHaveBeenCalledTimes(porta.sessaoPeloCarregador ? 0 : 1);
+    expect(loadAuthUser).toHaveBeenCalledTimes(porta.sessaoPeloCarregador ? 1 : 0);
     expect(validateBearerToken).not.toHaveBeenCalled();
   });
 });

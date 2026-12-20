@@ -18,7 +18,7 @@
  * 4. o caminho para a tela da empresa existe e CHEGA — quem precisa instalar
  *    tem de sair daqui sabendo para onde ir.
  */
-import { expect, test } from "./helpers/test";
+import { esperarARevelacaoNasCargas, expect, test } from "./helpers/test";
 
 import { lerCreds, loginComoAdmin, loginComoDono } from "./helpers/login-admin";
 import { afirmarDonoDoServidor } from "./utils/precondicao";
@@ -41,6 +41,7 @@ test.describe("Extensões da instalação", () => {
         baseURL: testInfo.project.use.baseURL,
         storageState: undefined,
       });
+      contexto.on("page", esperarARevelacaoNasCargas);
       const page = await contexto.newPage();
       await loginComoDono(page, lerCreds());
       await contexto.storageState({ path: sessao });
@@ -55,7 +56,9 @@ test.describe("Extensões da instalação", () => {
       await porta.click();
 
       await expect(page).toHaveURL(/\/admin\/extensoes/);
-      await expect(page.getByTestId("tela-extensoes-da-instalacao")).toBeVisible();
+      // No `<main>`: o clique escapa da espera da revelação (ver
+      // agenda-tela-do-produto.spec.ts) e a cópia escondida `S:N` mora fora dele.
+      await expect(page.getByRole("main").getByTestId("tela-extensoes-da-instalacao")).toBeVisible();
     });
 
     test("sem catálogo admitido, a tela DIZ isso — não fica em branco", async ({ page }) => {

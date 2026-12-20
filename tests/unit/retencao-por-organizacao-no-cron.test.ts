@@ -42,6 +42,7 @@ vi.mock("@/lib/supabase/admin", () => ({
         in: () => q,
         limit: () => q,
         order: () => q,
+        range: () => q,
         lt: () => q,
         select: () => q,
         then: (r: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(r),

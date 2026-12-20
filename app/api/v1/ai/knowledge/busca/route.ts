@@ -1,12 +1,12 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 
 import { ok, fail } from "@/lib/api/wrappers";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
 import { checkRateLimit } from "@/lib/ai/dispatcher/rate-limit";
 import { SemChaveDeEmbeddingError } from "@/lib/ai/embed";
-import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 import { requireSupportWrite } from "@/lib/impersonate/support";
 import {
   KNOWLEDGE_SEARCH_AUTHOR_KINDS,
@@ -15,6 +15,8 @@ import {
   resolverAcervoDoAgente,
 } from "@/lib/ai/knowledge/busca";
 import { traduzir } from "@/lib/i18n/dicionario";
+import { createClient } from "@/lib/supabase/server";
+
 export const dynamic = "force-dynamic";
 
 /**
@@ -26,11 +28,9 @@ export const dynamic = "force-dynamic";
  * humano sobre o MESMO acervo — que é exatamente o defeito que a casa já corrigiu
  * uma vez (limiares 0,40 / 0,72 / 0,72 unificados na migração 0097).
  *
- * `organization_id` sai da sessão autenticada OU da linha do token (`resolveAuthDual`),
- * NUNCA do corpo — mesma regra documentada em `lib/ai/knowledge/busca.ts`. Com
- * Bearer `dsk_...` o escopo é o PRÓPRIO `config:read` e o papel do token é admin,
- * como o resto do acervo (`sources/route.ts`); é o que deixa quem configura o
- * acervo por código PROVAR que o material foi indexado, sem navegador.
+ * `organization_id` sai da sessão autenticada ou da linha do token de servidor
+ * (`resolveAuthDual`), NUNCA do corpo — mesma regra documentada em
+ * `lib/ai/knowledge/busca.ts`.
  *
  * Devolve `motivo` junto de um `trechos` possivelmente vazio, porque "a base não
  * tem essa informação" e "a base tem algo perto, mas não o bastante" são situações
@@ -74,27 +74,26 @@ export async function POST(req: NextRequest): Promise<Response> {
   // Sem esta guarda, o modo support_readonly seria ignorado por um handler que
   // escreve — quem está acompanhando em leitura veria linhas novas nascendo
   // métrica da própria instalação. `requireSupportWrite` (retorno não-nulo é a
-  // recusa) cuida do MODO DE ACOMPANHAMENTO; o `resolveAuthDual` abaixo cuida do
-  // PAPEL. Um não substitui o outro.
+  // recusa) cuida do MODO DE ACOMPANHAMENTO; o `requireRole` abaixo cuida do
+  // PAPEL (`resolveAuthDual`). Um não substitui o outro.
   const support = await requireSupportWrite();
   if (support) return support;
 
   // Papel mínimo do inbox: um atendente lê conversa e lê acervo.
+  // Sessão de navegador OU token de servidor (config:write + papel admin).
+  // PLANO: a tabela do plano R1 não traz escopo para esta rota (é POST, com
+  // gasto de embedding); usei config:write, o da escrita do plano.
   const authz = await resolveAuthDual(req, {
     requestId,
     resource: "ai_knowledge",
     role: "agent",
-    scope: "config:read",
+    scope: "config:write",
     tokenRole: "admin",
   });
   if (!authz.ok) return authz.response;
-  const t = (texto: string) => traduzir(texto, authz.idioma ?? "pt-BR");
-
-  // O token passa pelo teto comum de escrita: `PUBLIC_PATHS` tira esta rota do
-  // proxy, e cada pergunta gasta um embedding pago. O teto próprio abaixo (por
-  // pessoa e por organização) segue valendo para os dois modos.
-  const teto = await tetoDeEscritaDoToken(authz, "ai_knowledge_busca", requestId);
+  const teto = await tetoDeEscritaDoToken(authz, "ai_knowledge", requestId);
   if (teto) return teto;
+  const t = (texto: string) => traduzir(texto, authz.idioma ?? IDIOMA_PADRAO);
 
   let bruto: unknown;
   try {
@@ -112,12 +111,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   const { pergunta } = parsed.data;
 
   const organizationId = authz.organizationId;
-  // Quem pergunta: a pessoa (sessão) ou a linha do token. `userId` só vai ao banco
-  // quando é pessoa (FK em auth.users), e o balde de teto usa o id que houver.
-  const quemPergunta = authz.actor.type === "user" ? authz.actor.id : (authz.apiTokenId ?? authz.actor.id);
-  const userId = authz.actor.type === "user" ? authz.actor.id : null;
   const porUsuario = await checkRateLimit(
-    `acervo-busca:${quemPergunta}`,
+    `acervo-busca:${authz.actor.type === "user" ? authz.actor.id : (authz.apiTokenId ?? authz.actor.id)}`,
     TETO_POR_USUARIO,
     JANELA_SEGUNDOS,
   );
@@ -206,16 +201,19 @@ export async function POST(req: NextRequest): Promise<Response> {
         : t("Há algo parecido no acervo, mas ainda abaixo do limiar — tente outras palavras.")
       : null;
 
-    // (função logo abaixo, fora do handler — ela nunca pode derrubar a busca)
-    void registrarBuscaHumana(supabase, {
-      organizationId,
-      hits: resultado.trechos.length,
-      topScore: melhor,
-      threshold: limiar,
-      fontes: knowledgeSourceIds,
-      agentId: agentId ?? null,
-      userId,
-    });
+    // Telemetria de busca HUMANA: só na sessão. Token de servidor não grava aqui
+    // (função logo abaixo, fora do handler — ela nunca pode derrubar a busca).
+    if (authz.actor.type === "user") {
+      void registrarBuscaHumana(supabase, {
+        organizationId,
+        hits: resultado.trechos.length,
+        topScore: melhor,
+        threshold: limiar,
+        fontes: knowledgeSourceIds,
+        agentId: agentId ?? null,
+        userId: authz.actor.id,
+      });
+    }
 
     return ok(
       {
@@ -267,7 +265,7 @@ export async function POST(req: NextRequest): Promise<Response> {
  * o texto, decisão da 0086).
  */
 async function registrarBuscaHumana(
-  supabase: SupabaseClient,
+  supabase: Awaited<ReturnType<typeof createClient>>,
   p: {
     organizationId: string;
     hits: number;
@@ -275,7 +273,7 @@ async function registrarBuscaHumana(
     threshold: number;
     fontes: string[];
     agentId: string | null;
-    userId: string | null;
+    userId: string;
   },
 ): Promise<void> {
   try {

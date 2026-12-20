@@ -28,7 +28,7 @@
 import { mkdirSync } from "node:fs";
 import * as path from "node:path";
 
-import { expect, test, type Page } from "./helpers/test";
+import { esperarARevelacaoNasCargas, expect, test, type Page } from "./helpers/test";
 
 import { lerCreds, loginComoAdmin } from "./helpers/login-admin";
 
@@ -62,6 +62,7 @@ test.beforeAll(async ({ browser }, testInfo) => {
     baseURL: testInfo.project.use.baseURL,
     storageState: undefined,
   });
+  contexto.on("page", esperarARevelacaoNasCargas);
   const page = await contexto.newPage();
   await loginComoAdmin(page, lerCreds());
   await contexto.storageState({ path: SESSAO });
@@ -85,7 +86,7 @@ async function estouroHorizontal(page: Page): Promise<number> {
 
 async function abrirATela(page: Page): Promise<void> {
   await page.goto("/app/settings/aplicativo");
-  await expect(page.getByRole("heading", { name: "App no celular" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Instalar o aplicativo" })).toBeVisible();
 }
 
 test("1. manifest, ícones e o ícone do iPhone existem antes do login", async ({ page }) => {
@@ -241,5 +242,5 @@ test("6. a porta: de Notificações chega-se à tela", async ({ page }) => {
   await page.goto("/app/settings/notifications");
   await page.getByTestId("link-app-no-celular").click();
   await expect(page).toHaveURL(/\/app\/settings\/aplicativo$/);
-  await expect(page.getByRole("heading", { name: "App no celular" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Instalar o aplicativo" })).toBeVisible();
 });

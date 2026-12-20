@@ -8,12 +8,10 @@ import { requireSupportWrite } from "@/lib/impersonate/support";
  * escrita; as regras vivem em `lib/leads/agent-mapping.ts` (puras, testadas) e
  * aqui só há transporte.
  *
- * Auth: sessão de navegador (papel manager+, é configuração do funil, não leitura
- * de card) OU Bearer `dsk_...` (`lib/api/auth-dual.ts`; escopo PRÓPRIO
- * `config:read`/`config:write`, papel admin no token). `organization_id` sai do JWT
- * ou da linha do token — nunca do body. Na sessão o client é o do usuário e a RLS
- * vale; no token o client é o admin e a RLS NÃO vale: o filtro explícito de
- * `organization_id` abaixo é a única cerca, e `lerFunil` e cada update o aplicam.
+ * Auth: sessão por cookie, papel manager+ (é configuração do funil, não leitura
+ * de card). `organization_id` sai do JWT — nunca do body. O client é o do
+ * usuário, então a RLS vale; o filtro explícito de `organization_id` é a
+ * convenção do repo e a rede que sobra se a policy mudar.
  *
  * ⚠️ O PUT É TOTAL E IDEMPOTENTE. O corpo descreve o estado desejado dos SETE
  * passos — `null` explícito é "não mover", não "não mexi nisso". Um delta
@@ -24,13 +22,16 @@ import { randomUUID } from "node:crypto";
 import { type NextRequest } from "next/server";
 import { z } from "zod";
 
-import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 import { fail, ok } from "@/lib/api/wrappers";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
 import { audit } from "@/lib/audit";
 import { LEAD_STAGES, type LeadStage } from "@/lib/agent-engine/agent/lead-state";
 import { diffParaUpdates, validarMapeamento, type EtapaDoMapa } from "@/lib/leads/agent-mapping";
+import { normalizarCorDaEtapa } from "@/lib/leads/cor-da-etapa";
 import { anexaFluxos, carregaFluxosPorEtapa, type FluxosPorEtapa } from "@/lib/followup/fluxos-da-etapa";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 import { traduzir } from "@/lib/i18n/dicionario";
 
 export const dynamic = "force-dynamic";
@@ -89,14 +90,26 @@ const bodySchema = z.object({
  * a regra do mapeamento carregar um campo que ela nunca lê.
  */
 type EtapaComAutoria = EtapaDoMapa & {
+  /** `crm_stages.color`, `#rrggbb` — `null` = padrão, o ponto neutro do quadro. */
+  color?: string | null;
   /** Chance de fechamento calibrada pelo gestor, 0–100; `null` = sem calibração. */
   win_probability?: number | null;
   avisar_na_central?: boolean | null;
+  /** O agente de IA da etapa (A15, `crm_stages.agent_id`). */
+  agent_id?: string | null;
   /**
    * Janela de "esfriando" da etapa, em horas (`crm_stages.expected_duration_hours`).
    * `null` = a etapa não configurou e o radar usa o padrão de 24 h/72 h.
    */
   expected_duration_hours?: number | null;
+  /**
+   * O CRITÉRIO da etapa (`crm_stages.description`), escrito na tela de etapas
+   * (#4836). `null` = sem critério. Viaja nesta leitura porque é ELA que a tela
+   * de etapas faz: sem o campo aqui, o texto gravado não voltaria ao formulário
+   * e a próxima edição o apagaria sem ninguém perceber — o mesmo defeito que
+   * `win_probability` teve na #2999.
+   */
+  description?: string | null;
   last_change_actor_kind: string | null;
   last_change_at: string | null;
 };
@@ -121,7 +134,7 @@ async function lerFunil(
     // consulta só para ela seria um round-trip por render numa tela de
     // configuração — e um caminho a mais para a lista e a autoria divergirem.
     .select(
-      "id, name, is_won, is_lost, win_probability, agent_stage_hint, avisar_na_central, expected_duration_hours, last_change_actor_kind, last_change_at",
+      "id, name, color, is_won, is_lost, win_probability, agent_stage_hint, agent_id, avisar_na_central, expected_duration_hours, description, last_change_actor_kind, last_change_at",
     )
     .eq("organization_id", orgId)
     .eq("pipeline_id", pipelineId)
@@ -159,14 +172,24 @@ function corpo(etapas: EtapaComAutoria[], fluxos: FluxosPorEtapa | null) {
       name: e.name,
       is_won: e.is_won,
       is_lost: e.is_lost,
+      // #4802 (item 2): a cor viaja na MESMA leitura que a tela de etapas faz.
+      // Sem ela aqui, o seletor abriria sempre em «Padrão» e a primeira gravação
+      // sobrescreveria a cor que o quadro já pintava — o defeito do #2999, com
+      // outro campo.
+      color: normalizarCorDaEtapa(e.color),
       // #2999: o select trazia a coluna desde bec1ab38c, mas o corpo a deixava
       // cair — a tela de etapas lê DAQUI e mostrava a chance vazia ao recarregar.
       win_probability: e.win_probability ?? null,
       avisar_na_central: e.avisar_na_central === true,
+      agent_id: e.agent_id ?? null,
       // A janela de esfriando viaja na MESMA leitura: a tela de etapas é quem
       // a edita, e sem ela aqui o campo nasceria sempre vazio — uma edição
       // apagaria a configuração gravada sem ninguém perceber.
       expected_duration_hours: e.expected_duration_hours ?? null,
+      // #4836: o critério da etapa volta para o formulário que o edita. Sem
+      // esta linha o `select` acima seria decoração: a tela mostraria o campo
+      // vazio e o primeiro blur gravaria `null` por cima do texto do tenant.
+      description: e.description ?? null,
       last_change_actor_kind: e.last_change_actor_kind ?? null,
       last_change_at: e.last_change_at ?? null,
     })),
@@ -192,10 +215,9 @@ export async function GET(req: NextRequest, ctx: RouteCtx): Promise<Response> {
     tokenRole: "admin",
   });
   if (!authz.ok) return authz.response;
-  const t = (texto: string) => traduzir(texto, authz.idioma ?? "pt-BR");
-
-  const teto = await tetoDeEscritaDoToken(authz, "pipeline_agent_mapping", requestId);
+  const teto = await tetoDeEscritaDoToken(authz, "pipelines.agent-mapping", requestId);
   if (teto) return teto;
+  const t = (texto: string) => traduzir(texto, authz.idioma ?? IDIOMA_PADRAO);
 
   const { id: pipelineId } = await ctx.params;
   const supabase = authz.supabase;
@@ -231,11 +253,10 @@ export async function PUT(req: NextRequest, ctx: RouteCtx): Promise<Response> {
     tokenRole: "admin",
   });
   if (!authz.ok) return authz.response;
-  const t = (texto: string) => traduzir(texto, authz.idioma ?? "pt-BR");
-  const orgId = authz.organizationId;
-
-  const teto = await tetoDeEscritaDoToken(authz, "pipeline_agent_mapping", requestId);
+  const teto = await tetoDeEscritaDoToken(authz, "pipelines.agent-mapping", requestId);
   if (teto) return teto;
+  const t = (texto: string) => traduzir(texto, authz.idioma ?? IDIOMA_PADRAO);
+  const orgId = authz.organizationId;
 
   const { id: pipelineId } = await ctx.params;
 

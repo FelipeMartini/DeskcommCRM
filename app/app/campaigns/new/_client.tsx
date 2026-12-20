@@ -15,6 +15,7 @@
  * A prévia do público fica ao lado do filtro, e não depois: o número que o
  * operador precisa ver antes de apertar é "quantas pessoas isto pega".
  */
+import { NativeSelect } from "@/components/ui/native-select";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 
@@ -31,34 +32,68 @@ import {
 import { channelLabel, useChannelSessions } from "@/hooks/channels/useChannelSessions";
 import { useT } from "@/hooks/i18n/useT";
 import { useAgentesPublicados, useEtapas, useFunis } from "@/hooks/campanhas/useDestinoDaCampanha";
-import { VARIAVEIS_DA_CAMPANHA, DESCRICAO_DA_VARIAVEL } from "@/lib/campanhas/renderizador";
+import { ArquivoDaCampanha } from "@/components/campaigns/ArquivoDaCampanha";
+import { ImportContactsDialog } from "@/components/contacts/ImportContactsDialog";
+import { SeletorDeVariavel } from "@/components/variaveis/SeletorDeVariavel";
+import { PreviaComValores } from "@/components/variaveis/PreviaComValores";
+import {
+  acrescentarEtiqueta,
+  etiquetaDaLeva as gerarEtiquetaDaLeva,
+} from "@/lib/campanhas/leva-da-planilha";
+import type { MidiaDaAbordagem } from "@/lib/prospecting/midia-da-abordagem";
 
+import { JanelaDeEnvio, janelaIncompleta } from "../_components/JanelaDeEnvio";
+import { ConteudoDoEmail } from "../_components/ConteudoDoEmail";
 import {
   ModeloDaCampanha,
   variaveisIncompletas,
   type EscolhaDoModelo,
 } from "../_components/ModeloDaCampanha";
-import { VelocidadeDaCampanha, type Velocidade } from "../_components/VelocidadeDaCampanha";
+import {
+  VelocidadeDaCampanha,
+  variaveisParaOBroadcast,
+  variaveisQueImpedemOBroadcast,
+  type Velocidade,
+} from "../_components/VelocidadeDaCampanha";
 
-export function NovaCampanha() {
+export function NovaCampanha({ emailLigado = false }: { emailLigado?: boolean }) {
   const t = useT();
   const router = useRouter();
   const canais = useChannelSessions();
   const criar = useCriarCampanha();
-  const previa = usePreviaDaAudiencia();
+  const consulta = usePreviaDaAudiencia();
 
   const [nome, setNome] = useState("");
   const [canal, setCanal] = useState("");
   const [baseLegal, setBaseLegal] = useState<"consent" | "legitimate_interest">("consent");
   const [liaRef, setLiaRef] = useState("");
   const [comAlgumaTag, setComAlgumaTag] = useState("");
+  /**
+   * #5649 — a planilha de fora entra pela porta da importação de Contatos e
+   * deixa em cada contato uma etiqueta única da leva; é por ela que o público
+   * desta campanha é recortado. O estado fica aqui porque a leva é DA TELA: a
+   * mesma etiqueta vale para todas as planilhas que a pessoa subir enquanto
+   * monta esta campanha, e o resumo conta quem entrou.
+   */
+  const [planilhaAberta, setPlanilhaAberta] = useState(false);
+  const [etiquetaDaLeva, setEtiquetaDaLeva] = useState("");
+  // #6227 — o resumo da leva mostra QUEM ENTROU na lista (ganharam a etiqueta
+  // dela: os novos e, com "acrescentar etiquetas", os que já existiam), e não
+  // só os contatos criados.
+  const [leva, setLeva] = useState<{
+    importados: number;
+    jaExistiam: number;
+    entraramNaLista: number;
+  } | null>(null);
   const [semTags, setSemTags] = useState("");
   const [semInteracao, setSemInteracao] = useState("");
   const [limite, setLimite] = useState("100");
   const [texto, setTexto] = useState("");
+  /** #5310: a mídia do número por QR — referência devolvida pela rota de upload. */
+  const [midia, setMidia] = useState<MidiaDaAbordagem | undefined>(undefined);
   const [intervalo, setIntervalo] = useState("");
-  const [janelaInicio, setJanelaInicio] = useState("");
-  const [janelaFim, setJanelaFim] = useState("");
+  const [intervaloMax, setIntervaloMax] = useState("");
+  const [janela, setJanela] = useState({ inicio: "", fim: "" });
   const [tetoDiario, setTetoDiario] = useState("");
   const [tetoHorario, setTetoHorario] = useState("");
   const [extras, setExtras] = useState<string[]>([]);
@@ -69,13 +104,28 @@ export function NovaCampanha() {
   const [etapaDoPublico, setEtapaDoPublico] = useState("");
   const [modelo, setModelo] = useState<EscolhaDoModelo | null>(null);
   const [velocidade, setVelocidade] = useState<Velocidade>("gradual");
+  /**
+   * Canal de e-mail (#3441). Ligado, a campanha não tem número: o remetente é a
+   * conta Resend da organização e o endereço é o de cada contato. Quem recusa a
+   * organização sem conta é o servidor — a tela não sabe (nem deve) se ela existe.
+   */
+  const [canalDeEmail, setCanalDeEmail] = useState(false);
+  const [assunto, setAssunto] = useState("");
 
   // O que o número escolhido aceita: texto livre (QR) ou modelo aprovado
   // (oficial). Quem decide é o servidor, pela capability do canal.
-  const doCanal = useModelosDaCampanha(canal);
-  const ehOficial = doCanal.data?.modo === "template";
-  // Rápida só no número oficial: trocar para um número por QR volta a gradual.
-  const rapida = ehOficial && velocidade === "rapida";
+  // E-mail não tem modelo: o hook nem consulta, porque não há número escolhido.
+  const doCanal = useModelosDaCampanha(canalDeEmail ? "" : canal);
+  const ehOficial = !canalDeEmail && doCanal.data?.modo === "template";
+  // Rápida e broadcast só no número oficial: trocar para um número por QR volta
+  // a gradual. O broadcast, só quando o provedor do número o faz.
+  const transmissaoNoNumero = ehOficial && doCanal.data?.transmissao === true;
+  const velocidadeEfetiva: Velocidade = !ehOficial
+    ? "gradual"
+    : velocidade === "transmissao" && !transmissaoNoNumero
+      ? "rapida"
+      : velocidade;
+  const emBroadcast = velocidadeEfetiva === "transmissao";
   const providerDoCanal = (canais.data ?? []).find((c) => c.id === canal)?.provider ?? null;
   const modeloEscolhido =
     modelo && doCanal.data
@@ -87,6 +137,8 @@ export function NovaCampanha() {
     modelo !== null &&
     modeloEscolhido !== null &&
     variaveisIncompletas(modeloEscolhido, modelo.variables).length === 0;
+  const variaveisDoBroadcast = variaveisParaOBroadcast(modeloEscolhido, modelo?.variables);
+  const broadcastTravado = emBroadcast && variaveisQueImpedemOBroadcast(variaveisDoBroadcast).length > 0;
 
   const funis = useFunis();
   const etapas = useEtapas(funil || null);
@@ -112,40 +164,118 @@ export function NovaCampanha() {
     filtro.etapas.length > 0 ||
     filtro.sem_interacao_ha_dias !== null;
 
+  const pedidoDaPrevia = useMemo(
+    () => ({
+      audience_filter: filtro,
+      message_body: ehOficial ? "" : texto,
+      ...(canalDeEmail ? { canal: "email" as const } : {}),
+      ...(ehOficial && modelo
+        ? {
+            modelo: {
+              channel_session_id: canal,
+              name: modelo.name,
+              language: modelo.language,
+              variables: modelo.variables,
+            },
+          }
+        : {}),
+    }),
+    [filtro, texto, canalDeEmail, canal, ehOficial, modelo],
+  );
+  // A pending or completed preview belongs only to the request that produced it.
+  const previa =
+    consulta.variables && consulta.variables !== pedidoDaPrevia
+      ? { isPending: false, data: undefined }
+      : consulta;
+
   const podeSalvar =
+    (canalDeEmail || !janelaIncompleta(janela)) &&
     nome.trim() !== "" &&
-    canal !== "" &&
-    (ehOficial ? modeloPronto : texto.trim() !== "") &&
+    (canalDeEmail ? assunto.trim() !== "" && texto.trim() !== "" : canal !== "") &&
+    // Com mídia, o texto vira legenda: a campanha pode sair sem legenda nenhuma.
+    (ehOficial ? modeloPronto : texto.trim() !== "" || midia !== undefined) &&
+    !broadcastTravado &&
     temCriterio &&
     (baseLegal !== "legitimate_interest" || liaRef.trim() !== "");
 
+  /**
+   * #5649 — abre o MESMO diálogo de Contatos › Importar CSV, com a etiqueta da
+   * leva. A etiqueta nasce uma vez por tela: subir uma segunda planilha soma
+   * contatos à mesma lista, em vez de trocar o recorte e deixar de fora quem já
+   * tinha entrado.
+   */
+  function abrirPlanilha() {
+    setEtiquetaDaLeva((atual) => atual || gerarEtiquetaDaLeva());
+    setPlanilhaAberta(true);
+  }
+
+  function aoImportarDaLeva(d: {
+    importados: number;
+    jaExistiam: number;
+    entraramNaLista: number;
+    etiqueta: string | null;
+  }) {
+    setLeva({ importados: d.importados, jaExistiam: d.jaExistiam, entraramNaLista: d.entraramNaLista });
+    // Even an import with zero inserts can tag existing contacts under the same filter.
+    consulta.reset();
+    const tag = d.etiqueta ?? etiquetaDaLeva;
+    // O público passa a ser a leva; o que a pessoa já tinha digitado continua
+    // valendo (a lista é a UNIÃO dos critérios, então a etiqueta só acrescenta).
+    if (tag) setComAlgumaTag((atual) => acrescentarEtiqueta(atual, tag));
+  }
+
   async function salvar() {
-    const criada = await criar.mutateAsync({
-      name: nome.trim(),
-      channel_session_id: canal,
-      ...(ehOficial && modelo
-        ? {
-            message_mode: "template",
-            provider_template_name: modelo.name,
-            provider_template_language: modelo.language,
-            provider_template_variables: modelo.variables,
-          }
-        : { message_body: texto.trim() }),
-      base_legal: baseLegal,
-      lia_ref: liaRef.trim() || null,
-      audience_filter: filtro,
-      // Na rápida o intervalo não vale (a rajada tem o próprio espaçamento).
-      intervalo_segundos: intervalo && !rapida ? Number(intervalo) : null,
-      velocidade: rapida ? "rapida" : "gradual",
-      janela_inicio_hora: janelaInicio ? Number(janelaInicio) : null,
-      janela_fim_hora: janelaFim ? Number(janelaFim) : null,
-      teto_diario: tetoDiario ? Number(tetoDiario) : null,
-      teto_horario: tetoHorario ? Number(tetoHorario) : null,
-      channel_session_ids: ehOficial ? [] : extras,
-      pipeline_id: funil || null,
-      stage_id: etapa || null,
-      agent_id: agente || null,
-    });
+    let criada: Awaited<ReturnType<typeof criar.mutateAsync>>;
+    try {
+      criada = await criar.mutateAsync({
+        name: nome.trim(),
+        // Sem número, o canal é e-mail: `channel_session_id` fica de fora (o
+        // esquema recusa número junto com `canal: "email"`), e o conteúdo é
+        // assunto + corpo — a mesma conferência que a prévia usa.
+        ...(canalDeEmail
+          ? {
+              canal: "email" as const,
+              message_mode: "email" as const,
+              email_subject: assunto.trim(),
+              message_body: texto.trim(),
+              channel_session_ids: [],
+            }
+          : {
+              channel_session_id: canal,
+              ...(ehOficial && modelo
+                ? {
+                    message_mode: "template" as const,
+                    provider_template_name: modelo.name,
+                    provider_template_language: modelo.language,
+                    provider_template_variables: modelo.variables,
+                  }
+                : { message_body: texto.trim(), ...(midia ? { midia } : {}) }),
+              channel_session_ids: ehOficial ? [] : extras,
+            }),
+        base_legal: baseLegal,
+        lia_ref: liaRef.trim() || null,
+        audience_filter: filtro,
+        // Na rápida o intervalo não vale (a rajada tem o próprio espaçamento); no
+        // broadcast a tela não oferece os máximos da campanha: a lista sai inteira,
+        // e quem freia é o teto diário do número (`tetoDaTransmissao`).
+        intervalo_segundos: intervalo && velocidadeEfetiva === "gradual" ? Number(intervalo) : null,
+        intervalo_max_segundos:
+          intervalo && intervaloMax && velocidadeEfetiva === "gradual" ? Number(intervaloMax) : null,
+        velocidade: velocidadeEfetiva,
+        janela_inicio_hora: !canalDeEmail && janela.inicio ? Number(janela.inicio) : null,
+        janela_fim_hora: !canalDeEmail && janela.fim ? Number(janela.fim) : null,
+        teto_diario: tetoDiario && !emBroadcast ? Number(tetoDiario) : null,
+        teto_horario: tetoHorario && !emBroadcast ? Number(tetoHorario) : null,
+        pipeline_id: funil || null,
+        stage_id: etapa || null,
+        agent_id: agente || null,
+      });
+    } catch {
+      // A recusa (ex.: 409 "Este canal não envia campanhas.") já aparece na
+      // tela pelo onError do hook; aqui ela só não escapa como rejeição não
+      // tratada (#6378).
+      return;
+    }
     router.push(`/app/campaigns/${criada.id}`);
   }
 
@@ -169,11 +299,45 @@ export function NovaCampanha() {
             placeholder={t("Ex.: Reativação de clientes parados")}
           />
         </div>
+        {/* Doc 305 (A): a escolha do canal só existe com o módulo
+            `campanha_por_email` ligado. Desligado, a campanha é de WhatsApp e o
+            servidor recusa a de e-mail (`campanha_email_desligada`). */}
+        {emailLigado && (
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">{t("Por onde a campanha fala")}</legend>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="radio"
+              name="canal-da-campanha"
+              checked={!canalDeEmail}
+              onChange={() => setCanalDeEmail(false)}
+            />
+            {t("WhatsApp (número conectado)")}
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="radio"
+              name="canal-da-campanha"
+              checked={canalDeEmail}
+              onChange={() => setCanalDeEmail(true)}
+            />
+            {t("E-mail")}
+          </label>
+          {canalDeEmail && (
+            <p className="text-sm text-muted-foreground">
+              {t(
+                "O e-mail sai pela conta Resend da organização: sem ela conectada, a campanha é recusada com o motivo.",
+              )}
+            </p>
+          )}
+        </fieldset>
+        )}
+
+        {!canalDeEmail && (
         <div className="space-y-2">
           <Label htmlFor="canal">{t("Enviar pelo número")}</Label>
-          <select
+          <NativeSelect
             id="canal"
-            className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm"
             value={canal}
             onChange={(e) => {
               setCanal(e.target.value);
@@ -187,13 +351,14 @@ export function NovaCampanha() {
                 {channelLabel(c, t)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           {canais.data?.length === 0 && (
             <p className="text-sm text-warning-fg">
               {t("Nenhum número conectado. Conecte um em Conexões antes de criar a campanha.")}
             </p>
           )}
         </div>
+        )}
 
         {ehOficial && (canais.data ?? []).length > 1 && (
           <p className="text-sm text-muted-foreground">
@@ -202,7 +367,7 @@ export function NovaCampanha() {
             )}
           </p>
         )}
-        {!ehOficial && (canais.data ?? []).length > 1 && (
+        {!canalDeEmail && !ehOficial && (canais.data ?? []).length > 1 && (
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">{t("Falar também por estes números")}</legend>
             <p className="text-sm text-muted-foreground">
@@ -283,6 +448,46 @@ export function NovaCampanha() {
             "Escolha pelo menos um critério — uma lista sem recorte ninguém confere antes de apertar.",
           )}
         </p>
+        {canalDeEmail && (
+          <p className="text-sm text-muted-foreground">
+            {t(
+              "Só contatos com e-mail recebem esta campanha; quem não tem fica de fora e aparece na contagem.",
+            )}
+          </p>
+        )}
+        <div
+          className="space-y-2 rounded-md border border-border bg-surface p-3"
+          data-testid="planilha-na-campanha"
+        >
+          <p className="text-sm font-medium">{t("Lista de fora? Suba a planilha aqui")}</p>
+          <p className="text-sm text-muted-foreground">
+            {t(
+              "O CSV entra pela mesma importação de Contatos — mesma validação, telefone normalizado, sem repetir quem já existe — e estes contatos passam a ser a lista desta campanha.",
+            )}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" variant="outline" onClick={abrirPlanilha}>
+              {t("Carregar planilha CSV")}
+            </Button>
+            {etiquetaDaLeva && (
+              <span className="text-xs text-muted-foreground">
+                {t("Etiqueta desta lista:")}{" "}
+                <code className="rounded-sm bg-bg px-1 py-0.5 font-mono text-xs">
+                  {etiquetaDaLeva}
+                </code>
+              </span>
+            )}
+          </div>
+          {leva && (
+            <p className="text-sm" data-testid="resumo-da-planilha">
+              <strong>{leva.entraramNaLista}</strong>{" "}
+              {t("contatos desta planilha entraram nesta lista")}
+              {leva.jaExistiam > 0
+                ? ` · ${leva.jaExistiam} ${t("já existiam no CRM e não entraram por esta lista")}`
+                : ""}
+            </p>
+          )}
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="com-tags">{t("Com alguma destas etiquetas")}</Label>
@@ -314,9 +519,8 @@ export function NovaCampanha() {
           </div>
           <div className="space-y-2">
             <Label htmlFor="pub-funil">{t("Com negócio no funil")}</Label>
-            <select
+            <NativeSelect
               id="pub-funil"
-              className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm"
               value={funilDoPublico}
               onChange={(e) => {
                 setFunilDoPublico(e.target.value);
@@ -329,13 +533,12 @@ export function NovaCampanha() {
                   {f.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="pub-etapa">{t("Na etapa")}</Label>
-            <select
+            <NativeSelect
               id="pub-etapa"
-              className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm"
               value={etapaDoPublico}
               onChange={(e) => setEtapaDoPublico(e.target.value)}
               disabled={!funilDoPublico}
@@ -346,7 +549,7 @@ export function NovaCampanha() {
                   {e.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="limite">{t("Máximo de contatos nesta campanha")}</Label>
@@ -365,22 +568,7 @@ export function NovaCampanha() {
             type="button"
             variant="outline"
             disabled={!temCriterio || previa.isPending}
-            onClick={() =>
-              previa.mutate({
-                audience_filter: filtro,
-                message_body: ehOficial ? "" : texto,
-                ...(ehOficial && modelo
-                  ? {
-                      modelo: {
-                        channel_session_id: canal,
-                        name: modelo.name,
-                        language: modelo.language,
-                        variables: modelo.variables,
-                      },
-                    }
-                  : {}),
-              })
-            }
+            onClick={() => consulta.mutate(pedidoDaPrevia)}
           >
             {previa.isPending ? t("Contando…") : t("Ver quantas pessoas")}
           </Button>
@@ -411,7 +599,14 @@ export function NovaCampanha() {
 
       <Card className="space-y-4 p-4">
         <h2 className="font-medium">{t("Mensagem")}</h2>
-        {ehOficial ? (
+        {canalDeEmail ? (
+          <ConteudoDoEmail
+            assunto={assunto}
+            onAssunto={setAssunto}
+            texto={texto}
+            onTexto={setTexto}
+          />
+        ) : ehOficial ? (
           <ModeloDaCampanha
             channelSessionId={canal}
             provider={providerDoCanal}
@@ -427,22 +622,16 @@ export function NovaCampanha() {
               placeholder={t("Escreva como você falaria com uma pessoa só.")}
               aria-label={t("Texto da mensagem")}
             />
+            {!canalDeEmail && <ArquivoDaCampanha valor={midia} onChange={setMidia} />}
+            <PreviaComValores texto={texto} fonte="campanha" />
             <div className="space-y-1 text-sm text-muted-foreground">
-              <p>{t("Você pode usar:")}</p>
-              <ul className="space-y-1">
-                {VARIAVEIS_DA_CAMPANHA.map((v) => (
-                  <li key={v}>
-                    <button
-                      type="button"
-                      className="rounded-md bg-surface-elevated px-1 font-mono text-xs"
-                      onClick={() => setTexto((atual) => `${atual}{{${v}}}`)}
-                    >
-                      {`{{${v}}}`}
-                    </button>{" "}
-                    — {t(DESCRICAO_DA_VARIAVEL[v])}
-                  </li>
-                ))}
-              </ul>
+              <div className="flex items-center gap-2">
+                <p>{t("Você pode usar:")}</p>
+                <SeletorDeVariavel
+                  fonte="campanha"
+                  onInserir={(token) => setTexto((atual) => `${atual}${token}`)}
+                />
+              </div>
               <p>{t('Para não depender do dado, ponha um texto de reserva: {{primeiro_nome|"aluno"}}.')}</p>
               <p>
                 {t(
@@ -454,6 +643,8 @@ export function NovaCampanha() {
         )}
       </Card>
 
+      {/* E-mail não abre conversa: nada nasce no funil por causa dela. */}
+      {!canalDeEmail && (
       <Card className="space-y-4 p-4">
         <h2 className="font-medium">{t("Quem responder")}</h2>
         <p className="text-sm text-muted-foreground">
@@ -464,9 +655,8 @@ export function NovaCampanha() {
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="funil">{t("Vira card no funil")}</Label>
-            <select
+            <NativeSelect
               id="funil"
-              className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm"
               value={funil}
               onChange={(e) => {
                 setFunil(e.target.value);
@@ -479,13 +669,12 @@ export function NovaCampanha() {
                   {f.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="etapa">{t("Na etapa")}</Label>
-            <select
+            <NativeSelect
               id="etapa"
-              className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm"
               value={etapa}
               onChange={(e) => setEtapa(e.target.value)}
               disabled={!funil}
@@ -498,14 +687,13 @@ export function NovaCampanha() {
                     {e.name}
                   </option>
                 ))}
-            </select>
+            </NativeSelect>
           </div>
         </div>
         <div className="space-y-2">
           <Label htmlFor="agente">{t("Quem atende a resposta")}</Label>
-          <select
+          <NativeSelect
             id="agente"
-            className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm"
             value={agente}
             onChange={(e) => setAgente(e.target.value)}
           >
@@ -515,7 +703,7 @@ export function NovaCampanha() {
                 {a.name}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           <p className="text-sm text-muted-foreground">
             {t(
               "Vale só para conversas que nascem desta campanha: quem já falava com você continua com quem o atendia. Quem aborda precisa saber dizer de onde veio o contato — essa resposta tem de estar no material do agente escolhido.",
@@ -523,17 +711,29 @@ export function NovaCampanha() {
           </p>
         </div>
       </Card>
+      )}
 
+      {/* O ritmo é do número (janela de 24h, teto por conexão): no e-mail não há
+          número, e o envio é a fatia seguinte — não se promete aqui um controle
+          que o despacho do e-mail ainda não obedece. */}
+      {!canalDeEmail && (
       <Card className="space-y-4 p-4">
         <h2 className="font-medium">{t("Ritmo desta campanha")}</h2>
-        {canal && <VelocidadeDaCampanha valor={velocidade} onChange={setVelocidade} ehOficial={ehOficial} />}
+        {canal && (
+          <VelocidadeDaCampanha
+            valor={velocidadeEfetiva}
+            onChange={setVelocidade}
+            ehOficial={ehOficial}
+            transmissao={transmissaoNoNumero ? { variaveis: variaveisDoBroadcast } : null}
+          />
+        )}
         <p className="text-sm text-muted-foreground">
           {t(
             "Em branco, vale o ritmo do número (Conexões › Proteção de envio). O que você puser aqui só pode deixar mais devagar.",
           )}
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
-          {!rapida && (
+          {velocidadeEfetiva === "gradual" && (
             <div className="space-y-2">
               <Label htmlFor="intervalo">{t("Intervalo mínimo entre mensagens (segundos)")}</Label>
               <Input
@@ -545,50 +745,56 @@ export function NovaCampanha() {
               />
             </div>
           )}
-          <div className="space-y-2">
-            <Label htmlFor="teto">{t("Máximo por dia")}</Label>
-            <Input
-              id="teto"
-              type="number"
-              min={1}
-              value={tetoDiario}
-              onChange={(e) => setTetoDiario(e.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="teto-hora">{t("Máximo por hora")}</Label>
-            <Input
-              id="teto-hora"
-              type="number"
-              min={1}
-              value={tetoHorario}
-              onChange={(e) => setTetoHorario(e.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="janela-inicio">{t("Enviar só a partir das (hora)")}</Label>
-            <Input
-              id="janela-inicio"
-              type="number"
-              min={0}
-              max={23}
-              value={janelaInicio}
-              onChange={(e) => setJanelaInicio(e.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="janela-fim">{t("Parar de enviar às (hora)")}</Label>
-            <Input
-              id="janela-fim"
-              type="number"
-              min={1}
-              max={24}
-              value={janelaFim}
-              onChange={(e) => setJanelaFim(e.target.value)}
-            />
-          </div>
+          {velocidadeEfetiva === "gradual" && (
+            <div className="space-y-2">
+              <Label htmlFor="intervalo-max">{t("Intervalo máximo (segundos, opcional)")}</Label>
+              <Input
+                id="intervalo-max"
+                type="number"
+                min={1}
+                value={intervaloMax}
+                onChange={(e) => setIntervaloMax(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("Com o máximo, cada envio espera um tempo entre o mínimo e o máximo, para a lista não sair em ritmo de metrônomo. Em branco, a espera é sempre o mínimo.")}
+              </p>
+            </div>
+          )}
+          {!emBroadcast && (
+            <div className="space-y-2">
+              <Label htmlFor="teto">{t("Máximo por dia")}</Label>
+              <Input
+                id="teto"
+                type="number"
+                min={1}
+                value={tetoDiario}
+                onChange={(e) => setTetoDiario(e.target.value)}
+              />
+            </div>
+          )}
+          {!emBroadcast && (
+            <div className="space-y-2">
+              <Label htmlFor="teto-hora">{t("Máximo por hora")}</Label>
+              <Input
+                id="teto-hora"
+                type="number"
+                min={1}
+                value={tetoHorario}
+                onChange={(e) => setTetoHorario(e.target.value)}
+              />
+            </div>
+          )}
+          <JanelaDeEnvio prefixo="janela" valor={janela} onChange={setJanela} />
         </div>
       </Card>
+      )}
+
+      <ImportContactsDialog
+        open={planilhaAberta}
+        onOpenChange={setPlanilhaAberta}
+        etiquetaDaLeva={etiquetaDaLeva || undefined}
+        aoImportar={aoImportarDaLeva}
+      />
 
       <div className="flex items-center justify-end gap-2">
         <Button variant="outline" onClick={() => router.push("/app/campaigns")}>

@@ -39,7 +39,7 @@ const CONTATO = {
   email: null,
   email_normalized: null,
   phone_number: null,
-  cpf_hash: null,
+  cpf_available: false,
   birthdate: null,
   is_blocked: false,
   is_personal: false,
@@ -61,7 +61,13 @@ const CONTATO = {
 } satisfies Contact;
 
 const CORPO_DA_ROTA: ApiSuccess<CreateContactResult> = {
-  data: { contact: CONTATO, action: "created" },
+  data: {
+    contact: CONTATO,
+    action: "created",
+    // Sem telefone a rota não abre conversa e DIZ o motivo (#5335) — é o
+    // desfecho que este contato, `phone_number: null`, produz.
+    conversa: { aberta: false, motivo: "sem_telefone" },
+  },
 };
 
 const CEP_OK = {

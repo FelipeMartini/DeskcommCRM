@@ -16,9 +16,15 @@ import { ARCHIVED_AT, queryTolerantToMissingArchived } from "@/lib/channels/arch
 import {
   PROVIDERS_DE_MENSAGEM,
   PROVIDERS_DE_TELEFONE,
+  capabilitiesOf,
   type ProviderDeMensagem,
 } from "@/lib/channels/capabilities";
 import { canalDesativado } from "@/lib/channels/desativado";
+import { abrirNegocioDaConversaNova } from "@/lib/leads/entrada-automatica-no-funil";
+import { logger } from "@/lib/logger";
+
+/** O que a consulta devolve de cada linha — o mínimo para escolher e para DIZER. */
+type LinhaDeSessao = { id: string; provider?: string | null; metadata?: unknown };
 
 
 /** O que o CHAMADOR sabe sobre o destino e esta porta não pode adivinhar. */
@@ -29,6 +35,20 @@ export interface PreferenciaDeSessao {
    * Instagram e WhatsApp ao mesmo tempo.
    */
   preferirTelefone?: boolean;
+  /**
+   * O que sai por aqui é TEXTO LIVRE, e a conversa pode não existir ainda — o
+   * caso de toda abertura de conversa e de todo aviso de sistema (#3358).
+   *
+   * Em canal com janela regulatória (a API oficial e os parceiros que a
+   * espelham) texto livre fora das 24 h é recusado na ENTREGA com 131047, e a
+   * primeira mensagem de uma conversa nasce sempre fora da janela: não houve
+   * mensagem do cliente para abri-la. Com esta opção, os canais que aceitam
+   * texto livre a qualquer hora vêm primeiro DENTRO de cada degrau — a
+   * preferência reordena, nunca remove, e quem não a passa continua na ordem de
+   * criação. É o que decide entre DOIS números de WhatsApp, e sem ela a escolha
+   * entre eles era só a data de conexão.
+   */
+  preferirTextoLivre?: boolean;
 }
 
 /**
@@ -72,6 +92,19 @@ export interface PreferenciaDeSessao {
  * mensagem), não a elegibilidade. Quem diz "desligado" é `canalDesativado`
  * (`lib/channels/desativado.ts`) — a mesma régua do resto do produto, leitura
  * estrita de `=== true`, nunca um segundo critério escrito aqui.
+ *
+ * ─── O DESEMPATE É DECLARADO, E A DEGRADAÇÃO TEM NOME (#3358) ────────────────
+ * Entre as sessões do MESMO degrau a escolha é a mais ANTIGA (`created_at asc`),
+ * e é assim para todos os chamadores — é o critério estável que faz dois números
+ * de WhatsApp responderem sempre o mesmo. O que `preferirTextoLivre` acrescenta
+ * é um degrau a mais DENTRO da família: primeiro as que aceitam texto livre, e
+ * só depois as que exigem modelo — a data continua decidindo entre iguais.
+ *
+ * E a degradação deixa de ser invisível: quando o chamador pediu TELEFONE e a
+ * organização só tem canal social, a resposta diz isso (`atendeuOPedido`) em vez
+ * de entregar um id e deixar quem chamou acreditar que o destino foi alcançado.
+ * Quem chama decide o que fazer com a informação; a porta não recusa por conta
+ * própria, porque a regra de hoje é reordenar e nunca inventar canal.
  */
 export interface EscolhaDeSessao {
   /** A sessão escolhida, ou `null` quando nenhuma pode enviar. */
@@ -85,6 +118,36 @@ export interface EscolhaDeSessao {
    * causa que o operador precisa ver.
    */
   todosDesligados: boolean;
+  /** O provider da sessão escolhida — `null` quando não há sessão. */
+  provider: string | null;
+  /**
+   * A sessão escolhida é do TIPO que o chamador pediu?
+   *
+   * `true` quando ele não pediu nada (não há pedido a atender) e quando a
+   * escolhida alcança o pedido. `false` é o degrau declarado: pediram telefone,
+   * a organização não tem nenhum que possa enviar, e a resposta é o canal de
+   * mensagem de sempre. Quem chama usa isto para registrar/decidir — o lembrete
+   * de tarefa pula com `canal_social` em vez de gravar a mensagem numa conversa
+   * que não alcança o número.
+   */
+  atendeuOPedido: boolean;
+}
+
+/**
+ * O canal desta linha aceita texto livre a qualquer hora?
+ *
+ * Provider fora da matriz desta imagem responde `false` — a mesma direção de
+ * `lib/channels/selectable.ts`: barrar por uma capability que este build não
+ * conhece puniria um canal que talvez envie. Aqui o `false` só o manda para o
+ * fim da MESMA lista, nunca o remove.
+ */
+function aceitaTextoLivre(provider: string | null | undefined): boolean {
+  if (!provider) return false;
+  try {
+    return capabilitiesOf(provider as ProviderDeMensagem).freeformOutsideWindow;
+  } catch {
+    return false;
+  }
 }
 
 export async function escolherSessaoParaEnvio(
@@ -105,9 +168,10 @@ export async function escolherSessaoParaEnvio(
       // `metadata` vem porque é nele que mora o `disabled`, e o `limit(1)`
       // saiu: o desligado pode ser justamente o PRIMEIRO da ordem, e cortar a
       // lista no banco antes de olhar o metadata é o defeito que esta issue
-      // fecha. A escolha continua sendo a mais antiga — só que entre as que
-      // podem enviar.
-      .select("id, metadata")
+      // fecha. `provider` vem para a escolha poder DIZER por onde sai e se o
+      // canal alcança o destino pedido. A escolha continua sendo a mais antiga
+      // — só que entre as que podem enviar.
+      .select("id, provider, metadata")
       .eq("organization_id", organizationId);
     // Voz não manda texto: escolher a linha de chamada aqui faria a automação
     // "enviar" por um canal sem transporte de mensagem (spec 18).
@@ -119,15 +183,20 @@ export async function escolherSessaoParaEnvio(
   const tentar = async (
     providers: readonly ProviderDeMensagem[],
     soWorking: boolean,
-  ) => {
+  ): Promise<LinhaDeSessao | null> => {
     const { data } = await queryTolerantToMissingArchived(
       () => listar(providers, soWorking, true),
       () => listar(providers, soWorking, false),
     );
-    const linhas = (data as Array<{ id: string; metadata?: unknown }> | null) ?? [];
-    const habilitada = linhas.find((linha) => !canalDesativado(linha.metadata));
+    const linhas = (data as LinhaDeSessao[] | null) ?? [];
+    // A ordem do banco é `created_at asc`; o `sort` é estável, então dentro de
+    // cada grupo (aceita texto livre × exige modelo) a data continua mandando.
+    const ordenadas = preferencia.preferirTextoLivre
+      ? [...linhas].sort((a, b) => Number(aceitaTextoLivre(b.provider)) - Number(aceitaTextoLivre(a.provider)))
+      : linhas;
+    const habilitada = ordenadas.find((linha) => !canalDesativado(linha.metadata));
     if (!habilitada && linhas.length > 0) viuDesligado = true;
-    return habilitada?.id ?? null;
+    return habilitada ?? null;
   };
 
   // Sem a preferência a lista tem UMA entrada e os degraus são os mesmos de
@@ -138,19 +207,34 @@ export async function escolherSessaoParaEnvio(
 
   for (const providers of filtros) {
     for (const soWorking of [true, false]) {
-      const id = await tentar(providers, soWorking);
-      if (id) return { id, todosDesligados: false };
+      const escolhida = await tentar(providers, soWorking);
+      if (!escolhida) continue;
+      const alcancaTelefone = (PROVIDERS_DE_TELEFONE as readonly string[]).includes(
+        escolhida.provider ?? "",
+      );
+      return {
+        id: escolhida.id,
+        todosDesligados: false,
+        provider: escolhida.provider ?? null,
+        atendeuOPedido: !preferencia.preferirTelefone || alcancaTelefone,
+      };
     }
   }
-  return { id: null, todosDesligados: viuDesligado };
+  return {
+    id: null,
+    todosDesligados: viuDesligado,
+    provider: null,
+    atendeuOPedido: !preferencia.preferirTelefone,
+  };
 }
 
 /**
  * A sessão por onde a automação envia — o id, ou `null` quando nenhuma pode.
  *
  * Continua devolvendo só o id porque é o que os chamadores precisam; quem tem
- * de DISTINGUIR "não há canal" de "todos desligados" usa
- * `escolherSessaoParaEnvio`, que responde as duas coisas.
+ * de DISTINGUIR "não há canal" de "todos desligados", ou de saber se a sessão
+ * escolhida é do tipo pedido (`provider`, `atendeuOPedido`), usa
+ * `escolherSessaoParaEnvio`, que responde as três coisas.
  */
 export async function sessaoProntaParaEnvio(
   supabase: SupabaseClient,
@@ -166,5 +250,45 @@ export async function ensureConversation(
   contactId: string,
   channelSessionId: string,
 ): Promise<string> {
-  return (await beginServiceAtOrigin(admin, organizationId, contactId, channelSessionId)).conversation_id;
+  const boundary = await beginServiceAtOrigin(admin, organizationId, contactId, channelSessionId);
+  const conversationId = boundary.conversation_id;
+
+  /**
+   * A CONVERSA QUE NASCE AQUI ENTRA NO FUNIL — SE A ORGANIZAÇÃO LIGOU (#3603).
+   *
+   * Esta é a porta ÚNICA das conversas que o CRM abre por conta própria: o
+   * "Iniciar conversa" do Inbox (`openSharedContactConversation`), a ficha do
+   * contato, o lembrete de agenda e de tarefa e a ferramenta de início de
+   * conversa do agente de IA passam todos por aqui. Ligar a entrada automática
+   * em cada chamador seria N cópias da mesma regra; aqui é uma. A conversa que
+   * CHEGA não passa por aqui e já ganha negócio sempre; a chave
+   * `settings.entrada_automatica_no_funil.ativa` vale só para esta porta, e o
+   * destino é o mesmo da entrada (funil padrão + etapa de entrada do Inbox).
+   *
+   * ⚠️ NUNCA derruba a abertura. Quem chama está no meio de um atendimento (ou
+   * de um cron), e a conversa é o pedido — o card é consequência. Abaixo há um
+   * `try` porque a promessa é essa: preferir um card a menos a uma conversa que
+   * não abre. Sem configuração na organização, nada é escrito e nada muda.
+   *
+   * ⚠️ A conversa pode ser REABERTA (não criada) por esta RPC — `fn_service_begin`
+   * reaproveita a aberta e reabre a fechada. O card não distingue os dois casos:
+   * a pergunta que ele responde é "o contato desta conversa tem negócio
+   * aberto?", e ela é idempotente por desenho (RPC serializada). Uma conversa
+   * reaberta de quem não tem card é uma demanda nova, e é assim que o
+   * nascimento pela ingestão já trata a segunda mensagem. Com
+   * `reabrir_perdido_dias` ligado no funil, um lembrete de agenda ou de tarefa
+   * pode, por isso, reabrir um negócio PERDIDO recente em vez de criar outro.
+   */
+  try {
+    await abrirNegocioDaConversaNova(admin, { organizationId, contactId, conversationId });
+  } catch (erro) {
+    logger.error("[start-conversation] entrada no funil não pôde ser aplicada", {
+      organizationId,
+      contactId,
+      conversationId,
+      motivo: erro instanceof Error ? erro.message.slice(0, 120) : String(erro).slice(0, 120),
+    });
+  }
+
+  return conversationId;
 }

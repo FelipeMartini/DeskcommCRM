@@ -33,6 +33,7 @@ export interface PrazosDaInstalacao {
   OUTBOUND_COPIES_RETENTION_DAYS?: string;
   LEAD_CHECKPOINT_RETENTION_DAYS?: string;
   LEAD_CAPTURE_RETENTION_DAYS?: string;
+  HOTELARIA_RECEBIMENTOS_RETENCAO_DIAS?: string;
 }
 
 /** `null` (nem tela nem `.env` definiram) vira `undefined`: o padrão do código assume, sem aviso. */
@@ -57,6 +58,7 @@ export async function prazosDaInstalacao(): Promise<PrazosDaInstalacao> {
     copiasEnviadas,
     checkpoints,
     captacao,
+    recebimentosDaHotelaria,
   ] = await Promise.all([
     valorDaInstalacao("JOB_QUEUE_RETENTION_DAYS"),
     valorDaInstalacao("AUDIT_LOG_RETENTION_DAYS"),
@@ -73,6 +75,7 @@ export async function prazosDaInstalacao(): Promise<PrazosDaInstalacao> {
     valorDaInstalacao("OUTBOUND_COPIES_RETENTION_DAYS"),
     valorDaInstalacao("LEAD_CHECKPOINT_RETENTION_DAYS"),
     valorDaInstalacao("LEAD_CAPTURE_RETENTION_DAYS"),
+    valorDaInstalacao("HOTELARIA_RECEBIMENTOS_RETENCAO_DIAS"),
   ]);
 
   return {
@@ -91,5 +94,6 @@ export async function prazosDaInstalacao(): Promise<PrazosDaInstalacao> {
     OUTBOUND_COPIES_RETENTION_DAYS: cru(copiasEnviadas),
     LEAD_CHECKPOINT_RETENTION_DAYS: cru(checkpoints),
     LEAD_CAPTURE_RETENTION_DAYS: cru(captacao),
+    HOTELARIA_RECEBIMENTOS_RETENCAO_DIAS: cru(recebimentosDaHotelaria),
   };
 }
