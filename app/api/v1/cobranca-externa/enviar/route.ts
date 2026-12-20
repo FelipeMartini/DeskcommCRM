@@ -26,12 +26,14 @@ import { encontrarContatoPorTelefone } from "@/lib/channels/contato-por-telefone
 import {
   ESCOPO_COBRANCA_EXTERNA,
   MARCA_DA_CHAVE_NA_MENSAGEM,
+  MARCA_DO_PEDIDO_NA_MENSAGEM,
   TETO_DIARIO_POR_CHAVE,
   corpoDaCobrancaSchema,
   lerConfiguracao,
   linksPermitidos,
 } from "@/lib/cobranca-externa/regras";
 import { requireSupportWrite } from "@/lib/impersonate/support";
+import { logger } from "@/lib/logger";
 import { openSharedContactConversation } from "@/lib/messaging/open-shared-contact-conversation";
 import {
   depsDoRitmo,
@@ -91,7 +93,40 @@ export async function POST(req: NextRequest): Promise<Response> {
   // pode servir para descobrir quem está no CRM.
   const naoAprovado = () => recusar(403, "forbidden", "Contato não aprovado para cobrança.");
 
+  // Nada desta porta fica em fila: a fila reenviaria depois, com prévia de link e
+  // sem o site saber. Vira falha registrada.
+  const falharSeNaFila = async (messageId: string, status: string): Promise<string> => {
+    if (status !== "queued") return status;
+    const { error } = await admin
+      .from("messages")
+      .update({
+        status: "failed",
+        error_code: "cobranca_externa_nao_enviada",
+        error_message: "Não enviada: o WhatsApp não estava pronto. Envie de novo pelo sistema de origem.",
+      })
+      .eq("organization_id", organizationId)
+      .eq("id", messageId)
+      .eq("status", "queued");
+    return error ? status : "failed";
+  };
+
   const enviar = async (): Promise<Resultado> => {
+    // A reserva da `Idempotency-Key` é liberada quando o pedido dá erro e vence se o
+    // processo morre; a mensagem fica. Se ela já existe, não se envia outra.
+    const { data: anterior, error: erroDoAnterior } = await admin
+      .from("messages")
+      .select("id, status")
+      .eq("organization_id", organizationId)
+      .eq(`metadata->>${MARCA_DA_CHAVE_NA_MENSAGEM}`, tokenId)
+      .eq(`metadata->>${MARCA_DO_PEDIDO_NA_MENSAGEM}`, chave)
+      .limit(1)
+      .maybeSingle();
+    if (erroDoAnterior) recusar(500, "internal_error", "Não foi possível conferir o pedido.");
+    const jaExiste = anterior as { id: string; status: string } | null;
+    if (jaExiste) {
+      return { message_id: jaExiste.id, status: await falharSeNaFila(jaExiste.id, jaExiste.status) };
+    }
+
     const { data: org, error: erroDaOrg } = await admin
       .from("organizations")
       .select("settings")
@@ -197,27 +232,19 @@ export async function POST(req: NextRequest): Promise<Response> {
         conversation_id: conversationId,
         type: "text",
         body: corpo.body,
-        metadata: { [MARCA_DA_CHAVE_NA_MENSAGEM]: tokenId },
+        metadata: { [MARCA_DA_CHAVE_NA_MENSAGEM]: tokenId, [MARCA_DO_PEDIDO_NA_MENSAGEM]: chave },
       },
     );
-    await registrarEnvioPorToken(ritmo, organizationId, segurado, message.status);
+    // A mensagem já saiu: falha de contabilidade não pode virar erro do pedido.
+    await registrarEnvioPorToken(ritmo, organizationId, segurado, message.status).catch((erro: unknown) => {
+      logger.warn("cobranca_externa: envio não contado no ritmo", {
+        organization_id: organizationId,
+        message_id: message.id,
+        motivo: erro instanceof Error ? erro.message : "erro_desconhecido",
+      });
+    });
 
-    let status: string = message.status;
-    // O canal caiu entre a conferência e o envio: a fila reenviaria depois, com
-    // prévia de link e sem o site saber. Vira falha registrada.
-    if (status === "queued") {
-      const { error: erroDaFila } = await admin
-        .from("messages")
-        .update({
-          status: "failed",
-          error_code: "cobranca_externa_nao_enviada",
-          error_message: "Não enviada: o WhatsApp não estava pronto. Envie de novo pelo sistema de origem.",
-        })
-        .eq("organization_id", organizationId)
-        .eq("id", message.id)
-        .eq("status", "queued");
-      if (!erroDaFila) status = "failed";
-    }
+    const status = await falharSeNaFila(message.id, message.status);
 
     await audit({
       action: "message.external_charge_sent",

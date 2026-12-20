@@ -31,7 +31,7 @@ vi.mock("@/lib/messaging/open-shared-contact-conversation", () => ({
 vi.mock("@/lib/messaging/ritmo-do-envio-por-token", () => ({
   depsDoRitmo: vi.fn(async () => ({})),
   segurarEnvioPorToken: vi.fn(async () => null),
-  registrarEnvioPorToken: vi.fn(),
+  registrarEnvioPorToken: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/channels/contato-por-telefone", () => ({
   encontrarContatoPorTelefone: vi.fn(async () => mundo.achado),
@@ -52,6 +52,7 @@ const mundo = {
   enviadasEm24h: 0 as number | null,
   statusDoCanal: "WORKING",
   escritas: [] as Escrita[],
+  jaEnviada: null as null | { id: string; status: string },
 };
 
 function clienteFake() {
@@ -71,6 +72,7 @@ function clienteFake() {
         },
         eq: () => cadeia,
         gte: () => cadeia,
+        limit: () => cadeia,
         maybeSingle: async () => ({
           error: null,
           data:
@@ -78,7 +80,9 @@ function clienteFake() {
               ? { settings: mundo.settings }
               : tabela === "contacts"
                 ? mundo.contato
-                : { channel_sessions: { status: mundo.statusDoCanal } },
+                : tabela === "messages"
+                  ? mundo.jaEnviada
+                  : { channel_sessions: { status: mundo.statusDoCanal } },
         }),
         then: (resolve: (v: unknown) => unknown) =>
           resolve(
@@ -119,6 +123,7 @@ beforeEach(() => {
   mundo.enviadasEm24h = 0;
   mundo.statusDoCanal = "WORKING";
   mundo.escritas = [];
+  mundo.jaEnviada = null;
   vi.mocked(resolveAuthDual).mockResolvedValue({
     ok: true,
     via: "token",
@@ -150,7 +155,7 @@ describe("POST /api/v1/cobranca-externa/enviar", () => {
     expect(entrada).toMatchObject({
       type: "text",
       body: CORPO.body,
-      metadata: { cobranca_externa_token_id: ID_DA_CHAVE },
+      metadata: { cobranca_externa_token_id: ID_DA_CHAVE, cobranca_externa_pedido: PEDIDO_UNICO },
     });
     expect(mundo.escritas).toContainEqual({ tabela: "contacts", valores: { force_human: true } });
   });
@@ -212,6 +217,20 @@ describe("POST /api/v1/cobranca-externa/enviar", () => {
     const res = await POST(pedido(CORPO));
 
     expect(res.status).toBe(403);
+    expect(sendMessageHandler).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sent", "sent"],
+    ["queued", "failed"],
+  ])("pedido que já virou mensagem (%s) devolve o recibo sem enviar de novo", async (gravado, devolvido) => {
+    mundo.jaEnviada = { id: "msg-0", status: gravado };
+    mundo.enviadasEm24h = 20;
+
+    const res = await POST(pedido(CORPO));
+
+    expect(res.status).toBe(201);
+    expect((await res.json()).data).toEqual({ message_id: "msg-0", status: devolvido });
     expect(sendMessageHandler).not.toHaveBeenCalled();
   });
 

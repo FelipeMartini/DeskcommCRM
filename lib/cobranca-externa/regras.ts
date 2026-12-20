@@ -18,6 +18,9 @@ export const TETO_DIARIO_POR_CHAVE = 20;
 /** Chave em `messages.metadata` que conta o teto e diz de onde a mensagem veio. */
 export const MARCA_DA_CHAVE_NA_MENSAGEM = "cobranca_externa_token_id";
 
+/** A `Idempotency-Key` do pedido, gravada na mensagem: a segunda trava contra cobrar duas vezes. */
+export const MARCA_DO_PEDIDO_NA_MENSAGEM = "cobranca_externa_pedido";
+
 /**
  * Tamanho do texto. Cobrança é curta; o teto baixo impede usar a porta como
  * canal de propaganda.
