@@ -52,9 +52,7 @@ export type ConfiguracaoDaCobranca = z.infer<typeof configuracaoSchema>;
 /** Lê `settings.cobranca_externa`. Ausente ou torto = `null`, e `null` não envia. */
 export function lerConfiguracao(settings: unknown): ConfiguracaoDaCobranca | null {
   if (!settings || typeof settings !== "object") return null;
-  const lida = configuracaoSchema.safeParse(
-    (settings as Record<string, unknown>).cobranca_externa,
-  );
+  const lida = configuracaoSchema.safeParse((settings as Record<string, unknown>).cobranca_externa);
   return lida.success ? lida.data : null;
 }
 

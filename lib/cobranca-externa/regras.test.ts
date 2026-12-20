@@ -39,7 +39,9 @@ describe("linksPermitidos", () => {
 describe("lerConfiguracao", () => {
   it("lê a etiqueta e os domínios da organização", () => {
     expect(
-      lerConfiguracao({ cobranca_externa: { etiqueta: "cliente-x", dominios: ["Loja.Example.com"] } }),
+      lerConfiguracao({
+        cobranca_externa: { etiqueta: "cliente-x", dominios: ["Loja.Example.com"] },
+      }),
     ).toEqual({ etiqueta: "cliente-x", dominios: ["loja.example.com"] });
   });
 

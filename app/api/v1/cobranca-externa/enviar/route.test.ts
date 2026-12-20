@@ -119,7 +119,12 @@ beforeEach(() => {
   mundo.settings = {
     cobranca_externa: { etiqueta: "aprovado", dominios: ["loja.example.com"] },
   };
-  mundo.contato = { tags: ["aprovado"], is_blocked: false, is_personal: false, is_anonymized: false };
+  mundo.contato = {
+    tags: ["aprovado"],
+    is_blocked: false,
+    is_personal: false,
+    is_anonymized: false,
+  };
   mundo.enviadasEm24h = 0;
   mundo.statusDoCanal = "WORKING";
   mundo.escritas = [];
@@ -223,16 +228,19 @@ describe("POST /api/v1/cobranca-externa/enviar", () => {
   it.each([
     ["sent", "sent"],
     ["queued", "failed"],
-  ])("pedido que já virou mensagem (%s) devolve o recibo sem enviar de novo", async (gravado, devolvido) => {
-    mundo.jaEnviada = { id: "msg-0", status: gravado };
-    mundo.enviadasEm24h = 20;
+  ])(
+    "pedido que já virou mensagem (%s) devolve o recibo sem enviar de novo",
+    async (gravado, devolvido) => {
+      mundo.jaEnviada = { id: "msg-0", status: gravado };
+      mundo.enviadasEm24h = 20;
 
-    const res = await POST(pedido(CORPO));
+      const res = await POST(pedido(CORPO));
 
-    expect(res.status).toBe(201);
-    expect((await res.json()).data).toEqual({ message_id: "msg-0", status: devolvido });
-    expect(sendMessageHandler).not.toHaveBeenCalled();
-  });
+      expect(res.status).toBe(201);
+      expect((await res.json()).data).toEqual({ message_id: "msg-0", status: devolvido });
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["numero_sem_whatsapp", 422],
