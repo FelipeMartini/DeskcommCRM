@@ -16,6 +16,11 @@ describe("linksPermitidos", () => {
     "Pague em https://loja.example.com/p/abc?t=xyz.",
     "Pague em https://pagar.loja.example.com/p/abc",
     "Acesse loja.example.com/p/abc",
+    // O código de barras sozinho, para copiar e colar: só dígitos, com ou sem pontos, hífens e espaços.
+    "03399123451234512345123456123451234567890123456",
+    "03399.12345 12345.123456 12345.123456 1 12345678901234",
+    "82600000001-4 12345678901-2 23456789012-3 34567890123-4",
+    "826000000014123456789012234567890123345678901234",
   ])("aceita %j", (texto) => {
     expect(linksPermitidos(texto, DOMINIOS)).toBe(true);
   });
