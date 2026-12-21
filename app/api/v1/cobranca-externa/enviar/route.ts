@@ -2,15 +2,19 @@
  * POST /api/v1/cobranca-externa/enviar — um site de fora manda UMA cobrança por
  * WhatsApp com uma chave que só sabe fazer isso (`cobranca_externa:enviar`).
  *
- * Corpo `{ phone_number, body }` e cabeçalho `Idempotency-Key: <uuid>`.
- * Resposta `{ data: { message_id, status } }`: nenhum dado do contato nem da
- * conversa volta. Só `status: "sent"` é envio; `failed` não se reenvia com a
- * mesma chave.
+ * Corpo `{ phone_number, body, document? }` e cabeçalho `Idempotency-Key: <uuid>`.
+ * Com `document: { url, filename }`, a mensagem leva um PDF e o `body` vira a
+ * legenda. O CRM não baixa nem guarda o arquivo: confere o endereço (https, domínio
+ * da lista da organização, sem IP, porta nem fragmento) e quem o baixa é o WhatsApp,
+ * de dentro do servidor. Resposta `{ data: { message_id, status } }`: nenhum dado do
+ * contato nem da conversa volta. Só `status: "sent"` é envio; `failed` não se
+ * reenvia com a mesma chave (uma tentativa nova usa outra `Idempotency-Key`).
  *
  * O que a rota recusa, sempre antes de gravar a mensagem: organização sem
- * configuração, link fora dos domínios, contato sem a etiqueta de aprovação (ela
- * NÃO cria nem etiqueta contato), teto diário e canal fora do ar. Nada fica em
- * fila: cobrança que sai horas depois, sem ninguém saber, é pior que a recusa.
+ * configuração, link ou endereço de PDF fora dos domínios, contato sem a etiqueta de
+ * aprovação (ela NÃO cria nem etiqueta contato), teto diário e canal fora do ar. Nada
+ * fica em fila: cobrança que sai horas depois, sem ninguém saber, é pior que a recusa.
+ * Cada mensagem, com ou sem PDF, conta UMA vez no teto.
  */
 import { randomUUID } from "node:crypto";
 import { type NextRequest } from "next/server";
@@ -28,7 +32,10 @@ import {
   MARCA_DA_CHAVE_NA_MENSAGEM,
   MARCA_DO_PEDIDO_NA_MENSAGEM,
   TETO_DIARIO_POR_CHAVE,
+  TIPO_DO_DOCUMENTO,
   corpoDaCobrancaSchema,
+  corpoDoRecibo,
+  enderecoDoDocumento,
   lerConfiguracao,
   linksPermitidos,
 } from "@/lib/cobranca-externa/regras";
@@ -81,10 +88,15 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   const lido = corpoDaCobrancaSchema.safeParse(await req.json().catch(() => null));
   if (!lido.success) {
-    return fail("validation_failed", "Corpo inválido: envie só phone_number e body.", 422, {
-      requestId,
-      details: { campos: lido.error.issues.map((i) => i.path.join(".")) },
-    });
+    return fail(
+      "validation_failed",
+      "Corpo inválido: envie só phone_number, body e, se houver PDF, document { url, filename }.",
+      422,
+      {
+        requestId,
+        details: { campos: lido.error.issues.map((i) => i.path.join(".")) },
+      },
+    );
   }
   const corpo = lido.data;
   const admin = createAdminClient();
@@ -149,6 +161,19 @@ export async function POST(req: NextRequest): Promise<Response> {
         422,
         "validation_failed",
         "O texto tem link ou endereço fora dos domínios permitidos.",
+      );
+    }
+
+    // O PDF: o endereço sai NORMALIZADO daqui, e é esse que o envio usa. Antes de
+    // qualquer efeito (contato, conversa, trava): recusar depois de mexer não é recusar.
+    const enderecoDoPdf = corpo.document
+      ? enderecoDoDocumento(corpo.document.url, config.dominios)
+      : null;
+    if (corpo.document && !enderecoDoPdf) {
+      return recusar(
+        422,
+        "validation_failed",
+        "O endereço do documento precisa ser https, de um domínio permitido, sem porta, IP nem fragmento.",
       );
     }
 
@@ -250,15 +275,27 @@ export async function POST(req: NextRequest): Promise<Response> {
       requestId,
     });
 
+    const metadata = {
+      [MARCA_DA_CHAVE_NA_MENSAGEM]: tokenId,
+      [MARCA_DO_PEDIDO_NA_MENSAGEM]: chave,
+    };
+    // O PDF sai como `document` por `media_url`: o handler passa a guarda anti-SSRF
+    // (DNS contra rede interna) antes de a linha existir, e o WhatsApp baixa o
+    // arquivo. O tipo é fixo; o nome é o que o cliente vê.
     const message = await sendMessageHandler(
       admin,
       { organization_id: organizationId, actor, requestId, semPreviaDeLink: true },
-      {
-        conversation_id: conversationId,
-        type: "text",
-        body: corpo.body,
-        metadata: { [MARCA_DA_CHAVE_NA_MENSAGEM]: tokenId, [MARCA_DO_PEDIDO_NA_MENSAGEM]: chave },
-      },
+      corpo.document && enderecoDoPdf
+        ? {
+            conversation_id: conversationId,
+            type: "document",
+            body: corpo.body,
+            media_url: enderecoDoPdf,
+            media_mime: TIPO_DO_DOCUMENTO,
+            media_filename: corpo.document.filename,
+            metadata,
+          }
+        : { conversation_id: conversationId, type: "text", body: corpo.body, metadata },
     );
     // A mensagem já saiu: falha de contabilidade não pode virar erro do pedido.
     await registrarEnvioPorToken(ritmo, organizationId, segurado, message.status).catch(
@@ -281,7 +318,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       resourceType: "message",
       resourceId: message.id,
       requestId,
-      metadata: { status },
+      metadata: { status, com_documento: Boolean(corpo.document) },
     });
     return { message_id: message.id, status };
   };
@@ -292,7 +329,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       organizationId,
       endpoint: ENDPOINT,
       chave,
-      corpo,
+      // Sem a query do PDF: a assinatura muda a cada tentativa e não pode virar conflito.
+      corpo: corpoDoRecibo(corpo),
       executar: async () => ({ resposta: await enviar(), status: 201 }),
     });
     if (desfecho.tipo === "conflito") {
