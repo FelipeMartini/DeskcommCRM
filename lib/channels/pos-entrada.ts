@@ -76,6 +76,7 @@ import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 import { casarCampanha, lerCampanhas } from "@/lib/ai/elegibilidade/campanha";
 import { lerPessoalDoContato } from "@/lib/contacts/contato-pessoal";
 import { moduloQueAssumeAEntrada } from "@/lib/modulos/desvios-da-entrada";
+import { aplicarEtiquetaPorFrase } from "@/lib/channels/etiqueta-por-frase";
 import { atenderMenuSemIa } from "@/lib/atendimento/menu/atender";
 import { portasDoMenu } from "@/lib/atendimento/menu/portas";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -261,6 +262,20 @@ export async function aplicarEfeitosPosEntrada(
   // É o último instante em que dá para não criar o card. Módulo desligado (ou
   // mensagem que não é dele) devolve `null`, e tudo abaixo roda como sempre.
   if (await desviadaPorModulo(admin, entrada)) return;
+
+  // ── A ETIQUETA PELA FRASE · ANTES do lead e do despacho do agente ────────
+  //
+  // O agente que atende o turno é escolhido pela etiqueta do CONTATO, e quem
+  // chega sem etiqueta passa por qualquer exclusão. A frase pré-preenchida do
+  // link do site é o que diz de qual marca o contato é; posta depois do despacho,
+  // a etiqueta chegaria tarde. Sem configuração é inerte; nunca lança.
+  await aplicarEtiquetaPorFrase(admin, {
+    organizationId: entrada.organizationId,
+    contactId: entrada.contactId,
+    texto: entrada.texto,
+    requestId: entrada.requestId,
+    origem: entrada.origem,
+  });
 
   const atribuicaoDaMensagem = await guardarOrigemDaPagina(admin, entrada);
   await abrirDemanda(admin, entrada, atribuicaoDaMensagem);
