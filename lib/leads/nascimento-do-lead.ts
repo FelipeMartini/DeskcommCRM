@@ -54,6 +54,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { marcaDaOrigem, origemDeCampanhaDaConversa } from "@/lib/campanhas/origem-do-lead";
 import { entradaDoInboxDeclarada } from "@/lib/leads/entrada-do-inbox";
+import { funilPelaEtiqueta } from "@/lib/leads/funil-por-etiqueta";
 
 import { logger } from "@/lib/logger";
 import { conversaAbreNegocio } from "@/lib/channels/negocio-da-conversa";
@@ -701,8 +702,16 @@ export async function garantirLeadDaConversa(
   // funil de clientes — quem já é cliente segue a regra da 0262 —, e número
   // sem escolha (ou com escolha que não serve mais) cai no funil padrão.
   const origemDaCampanha = await origemDeCampanhaDaConversa(db, organizationId, conversationId);
-  const numero =
+  // A ETIQUETA DO CONTATO vem entre a campanha e o número (`funil-por-etiqueta.ts`):
+  // quando um número atende mais de um negócio, é a etiqueta que diz de qual é a
+  // pessoa. Como o número, não passa na frente do funil de clientes. Sem etiqueta
+  // ou sem regra configurada devolve `null` e nada muda.
+  const daEtiqueta =
     origemDaCampanha?.pipelineId || ehCliente
+      ? null
+      : await funilPelaEtiqueta(db, organizationId, tagsDoContato);
+  const numero =
+    origemDaCampanha?.pipelineId || ehCliente || daEtiqueta
       ? null
       : (dados.channelSessionId ?? (await numeroDaConversa(db, organizationId, conversationId)));
   const doNumero = numero ? await funilDoNumero(db, organizationId, numero) : null;
@@ -713,7 +722,7 @@ export async function garantirLeadDaConversa(
         origemDaCampanha.pipelineId,
         origemDaCampanha.stageId,
       )
-    : (doNumero ?? (await funilDeEntrada(db, organizationId, ehCliente)));
+    : (daEtiqueta ?? doNumero ?? (await funilDeEntrada(db, organizationId, ehCliente)));
   if ("erro" in destino) return { criado: false, motivo: destino.erro };
 
   // 3c · #4076 · o perdido de MINUTOS atrás não vira card vazio.
