@@ -17,6 +17,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 
 import { MENSAGEM_DA_RECUSA_DO_MODULO, MODULO_NAO_ENTRA_AQUI } from "@/lib/auth/modulo-autorizado";
 import { ESCOPO_COBRANCA_EXTERNA } from "@/lib/cobranca-externa/regras";
+import { ESCOPO_PROPOSTA_EXTERNA } from "@/lib/proposta-externa/regras";
 import { createMcpServer } from "@/lib/mcp/server";
 import { extractBearer, McpAuthError, validateBearerToken } from "@/lib/mcp/auth";
 import { enderecosOAuth } from "@/lib/mcp/oauth/config";
@@ -96,13 +97,14 @@ async function handle(req: NextRequest): Promise<Response> {
     return jsonRpcError(-32002, MENSAGEM_DA_RECUSA_DO_MODULO[MODULO_NAO_ENTRA_AQUI], 403, requestId);
   }
 
-  // A chave restrita de cobrança externa não entra no MCP, nem para listar o que
-  // existe: ela só tem uma porta (nosso).
+  // As chaves restritas de cobrança e de proposta externas não entram no MCP, nem para
+  // listar o que existe: cada uma só tem uma porta (nosso).
   if (
-    auth.scopes.includes(ESCOPO_COBRANCA_EXTERNA) &&
+    (auth.scopes.includes(ESCOPO_COBRANCA_EXTERNA) ||
+      auth.scopes.includes(ESCOPO_PROPOSTA_EXTERNA)) &&
     !auth.scopes.some((s) => s.startsWith("mcp:"))
   ) {
-    return jsonRpcError(-32002, "This token only works on the external charge endpoint.", 403, requestId);
+    return jsonRpcError(-32002, "This token only works on its own external endpoint.", 403, requestId);
   }
 
   const idempotencyKey = chaveDaRequisicao(req);

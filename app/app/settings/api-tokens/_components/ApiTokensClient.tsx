@@ -114,6 +114,12 @@ const SCOPES: { id: string; label: string }[] = [
     label:
       "Enviar cobrança de um site externo por WhatsApp: só para contatos aprovados por etiqueta, com teto diário",
   },
+  // Chave restrita (nosso): irmã da de cobrança, com configuração e teto próprios.
+  {
+    id: "proposta_externa:enviar",
+    label:
+      "Enviar proposta de um site externo por WhatsApp: só para contatos aprovados por etiqueta, com teto de 5 por dia",
+  },
 ];
 
 export function ApiTokensClient() {

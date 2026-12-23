@@ -239,6 +239,8 @@ export const AUDIT_ACTIONS = [
   "message.sent",
   // Cobrança mandada por um site de fora, pela chave restrita (nosso).
   "message.external_charge_sent",
+  // Proposta comercial mandada por um site de fora, pela chave restrita (nosso).
+  "message.external_proposal_sent",
   "message.received",
   "message.edited",
   "message.revoked",
