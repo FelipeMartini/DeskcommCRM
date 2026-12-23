@@ -1,0 +1,7 @@
+---
+impacto: capacidade_nova
+secao: adicionado
+titulo: Um site de fora pode mandar uma proposta comercial por WhatsApp, com uma chave que só sabe fazer isso
+---
+
+Nova rota `POST /api/v1/proposta-externa/enviar`, irmã da de cobrança externa, com o escopo próprio `proposta_externa:enviar` (que aparece na tela de chaves e que não abre mais nada: nem o MCP, nem a cobrança). O corpo é o mesmo, `{ phone_number, body, document? }`, com `Idempotency-Key` obrigatória; com `document: { url, filename }` a mensagem sai como PDF e o `body` vira a legenda. O CRM não baixa nem guarda o arquivo: confere o endereço (https, domínio da lista, sem usuário, senha, porta, IP nem fragmento) e a mesma guarda contra endereços internos do envio de mídia. A configuração é `organizations.settings.proposta_externa` (`etiqueta` e `dominios`), separada da `cobranca_externa`: aprovar um contato para cobrança não o aprova para proposta. Só envia a contato com a etiqueta de aprovação (a rota não cria nem etiqueta contato), com teto de 5 mensagens por chave em 24 horas, contadas à parte das da cobrança, e o contato fica em «Sempre atendimento humano». A resposta traz `message_id`, `status` e `conversation_id`, para o site montar o endereço da conversa; nenhum outro dado do contato volta. Nada fica em fila: o que não sai na hora vira falha registrada. Sem migration; quem não cria a chave nem a configuração não muda nada.

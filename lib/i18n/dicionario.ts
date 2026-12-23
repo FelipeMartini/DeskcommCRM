@@ -9743,6 +9743,9 @@ export const DICIONARIO: Traducoes = {
   "Enviar cobrança de um site externo por WhatsApp: só para contatos aprovados por etiqueta, com teto diário": {
     es: "Enviar cobros de un sitio externo por WhatsApp: solo a contactos aprobados por etiqueta, con límite diario",
   },
+  "Enviar proposta de um site externo por WhatsApp: só para contatos aprovados por etiqueta, com teto de 5 por dia": {
+    es: "Enviar propuestas de un sitio externo por WhatsApp: solo a contactos aprobados por etiqueta, con límite de 5 por día",
+  },
   "Aviso institucional": { es: "Aviso institucional" },
   "Agentes de IA não podem enviar mensagens institucionais.": {
     es: "Los agentes de IA no pueden enviar mensajes institucionales.",

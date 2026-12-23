@@ -183,6 +183,9 @@ export const PUBLIC_PATHS: RegExp[] = [
   // COBRANÇA DE UM SITE DE FORA (nosso): só Bearer `dsk_…` com o escopo
   // `cobranca_externa:enviar`, conferido DENTRO da rota, que recusa sessão.
   /^\/api\/v1\/cobranca-externa\/enviar$/,
+  // PROPOSTA DE UM SITE DE FORA (nosso): a irmã da cobrança, com escopo próprio
+  // `proposta_externa:enviar`, também conferido DENTRO da rota, que recusa sessão.
+  /^\/api\/v1\/proposta-externa\/enviar$/,
   // CRIAÇÃO DE RASCUNHO SUGERIDO SERVER-TO-SERVER (issue #1611). Mesma
   // dualidade da linha acima: sessão OU Bearer `dsk_…` com escopo `mcp:write`,
   // resolvida por `lib/api/auth-dual.ts` DENTRO da rota
